@@ -1,19 +1,34 @@
 # CodeCompass AI — Implementation & Design Plan
 
-## Implementation
+## Current implementation status
 
-CodeCompass AI will be a managed web project served by a small Node HTTP server with a fully vanilla frontend. The server serves static assets and exposes a provider-independent `/api/ai/status` endpoint that reports configuration honestly; no mock AI claims will be presented. The UI uses client-side view switching and localStorage for editable demo learner state, session history, theme, and preferences. The frontend remains HTML5, CSS3, and ES6+ JavaScript with no framework, TypeScript, JSX, or utility CSS.
+The application keeps the original vanilla HTML/CSS/JavaScript interface and now has the first two backend stages implemented. The Node server exposes static assets and JSON APIs. Managed MySQL is enabled, migration `001_initial` is applied, and Manus OAuth creates database-backed application sessions using the Preview-compatible `webdev_app_session` cookie. Live AI workflows remain a later stage; the existing AI proxy is protected and still reports an honest setup state when no provider is configured.
 
-### Project structure
+## Implemented backend structure
+
+- `server.js`: HTTP server, API routing, static files, health endpoint, profile/session routes, OAuth callbacks, and AI proxy protection.
+- `server/config.js`: environment loading, public-origin calculation, cookie/security helpers, and configuration access.
+- `server/db.js`: pooled MySQL client, parameterized query helpers, and database health checks.
+- `server/auth.js`: Manus OAuth, state binding, authorization-code exchange, identity lookup, HS256 session tokens, session persistence, cookie handling, and logout revocation.
+- `server/http.js`: JSON responses, redirects, request parsing, and safe static path handling.
+- `db/migrate.js`: deterministic additive migration runner.
+- `db/status.js`: migration inspection command.
+- `db/migrations/001_initial.sql`: users, profiles, skills, app sessions, learning sessions, messages, code snapshots, progress events, and AI run metadata.
+
+## Frontend structure
 
 - `index.html`: application shell and semantic view containers.
 - `css/style.css`: design tokens, responsive layout, component styling, light/dark themes, editor and workspace styling.
-- `js/main.js`: app state, navigation, interactions, local persistence, editor behavior, and render helpers.
+- `js/main.js`: navigation, real auth state, profile persistence, authenticated session creation, existing local UI interactions, and provider status handling.
 - `assets/images/frame-studios-logo.png`: supplied official Frame Studios logo.
-- `server.js`: static file server and honest AI provider status endpoint.
-- `package.json`: zero-dependency start script.
-- `.env.example`: optional provider configuration names only.
+- `assets/fonts/`: locally vendored Manrope and DM Mono files.
 - `public/manus-routes.json`: declared page route.
+
+## Database and authentication decisions
+
+The managed database is MySQL-compatible and is shared between development and publication. The schema uses explicit ownership foreign keys and indexes. Migrations are committed and run through `npm run migrate`; they are not silently rewritten at application startup. The first migration is additive and safe to run repeatedly.
+
+Manus OAuth is the default application authentication provider. OAuth state is bound to a short-lived cookie, the authorization code is exchanged server-side, the identity is upserted into `users`, and a learner profile is created on first login. The app session JWT is signed with `MANUS_JWT_SECRET`, contains an application ID and session JTI, and is checked against `app_sessions` on protected requests. The cookie name is fixed to `webdev_app_session` for Preview compatibility. Secure embedded HTTPS uses `SameSite=None; Secure`; local HTTP uses `SameSite=Lax`.
 
 ## Design
 
@@ -37,3 +52,7 @@ Chosen: **Editorial developer studio**.
 - **Brand Voice:** direct, calm, and specific. Example lines: “Try one more move before we reveal it.” “Your error is useful evidence.”
 - **Wordmark & Logo:** preserve the official supplied Frame Studios logo exactly; CodeCompass uses a compact compass-line mark built with CSS as a product UI accent only, never as a replacement for the supplied brand asset.
 - **Signature Brand Color:** `#FF5A36`, used as a focused signal for progress, action, and mentor guidance.
+
+## Next stages
+
+The next implementation stage will add real Manus LLM or OpenAI-compatible provider workflows with validated structured responses. Later work will persist all dashboard/history/concept/practice data, add adaptive skill inference, build the portable OIDC adapter, and complete production hardening with CSRF protection, rate limiting, security headers, and operational deployment rehearsals.
