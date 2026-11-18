@@ -1,0 +1,3 @@
+The Manrope and DM Mono font files in this directory are vendored for offline use.
+They are open-source font families distributed through Google Fonts. Retain the
+upstream license notices when redistributing these files.
