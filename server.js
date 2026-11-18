@@ -8,6 +8,7 @@ const { getAuthenticatedUser, requireUser, beginOAuth, finishOAuth, logout } = r
 const { send, json, redirect, readJson, safePath } = require('./server/http');
 const { providerStatus, runMentor } = require('./server/ai/provider');
 const { learnerContext, contextPrompt } = require('./server/ai/context');
+const { dashboardFor, practiceFor, historyFor, conceptsFor, startPracticeAttempt, updatePracticeAttempt, refreshDashboardMetrics } = require('./server/learning');
 
 loadDotEnv();
 const PORT = Number(process.env.PORT || 3000);
@@ -54,6 +55,7 @@ async function handleSessions(req, res, user) {
   const id = crypto.randomUUID(); const title = String(input.title || 'Untitled mentor session').slice(0, 255); const language = input.language ? String(input.language).slice(0, 80) : null; const topic = input.topic ? String(input.topic).slice(0, 120) : null;
   await execute('INSERT INTO learning_sessions (id, user_id, session_type, title, language, topic) VALUES (?, ?, ?, ?, ?, ?)', [id, user.id, ['mentor','practice','review'].includes(input.session_type) ? input.session_type : 'mentor', title, language, topic]);
   if (input.code) await execute('INSERT INTO code_snapshots (session_id, user_id, language, filename, source_code) VALUES (?, ?, ?, ?, ?)', [id, user.id, language || 'text', input.filename ? String(input.filename).slice(0, 255) : null, String(input.code).slice(0, 200000)]);
+  await refreshDashboardMetrics(user.id);
   return json(res, 201, { session:{ id, title, language, topic, status:'active' } });
 }
 async function ensureMentorSession(user, input) {
@@ -99,12 +101,22 @@ async function handleMentor(req, res) {
     await execute('INSERT INTO progress_events (user_id, event_type, subject_key, metadata_json) VALUES (?, ?, ?, ?)', [user.id, 'mentor_workflow_completed', input.language, JSON.stringify({ action, confidence:result.data.confidence, sessionId, aiRunId })]);
     await recordSkillSignals(user.id, result.data.learned_signals);
     if (result.data.learner_model_update) await execute('UPDATE learner_profiles SET adaptive_summary=?, updated_at=CURRENT_TIMESTAMP(3) WHERE user_id=?', [result.data.learner_model_update.slice(0, 4000), user.id]);
+    await refreshDashboardMetrics(user.id);
     return json(res, 200, { configured:true, provider:status.provider, model:result.model, session_id:sessionId, action, mentor:result.data, usage:result.usage || null });
   } catch (error) {
     if (aiRunId) await execute('UPDATE ai_runs SET latency_ms=?, status=\'failed\', error_code=? WHERE id=?', [Date.now() - started, String(error.code || error.message || 'AI_FAILURE').slice(0, 120), aiRunId]).catch(() => {});
     const statusCode = error.code === 'AI_PROVIDER_NOT_CONFIGURED' ? 503 : error.status === 429 ? 429 : 502;
     return json(res, statusCode, { configured:true, error:'The mentor workflow could not complete.', code:error.code || 'AI_WORKFLOW_FAILED', detail:error.message, session_id:sessionId });
   }
+}
+async function handleLearningApi(req, res, pathname, url, user) {
+  if (pathname === '/api/dashboard' && req.method === 'GET') return json(res, 200, await dashboardFor(user.id));
+  if (pathname === '/api/practice' && req.method === 'GET') return json(res, 200, { exercises:await practiceFor(user.id, { language:url.searchParams.get('language'), topic:url.searchParams.get('topic') }) });
+  if (pathname === '/api/practice/attempts' && req.method === 'POST') return json(res, 201, { attempt:await startPracticeAttempt(user.id, await readJson(req, 64 * 1024)) });
+  if (pathname.startsWith('/api/practice/attempts/') && req.method === 'PATCH') return json(res, 200, { attempt:await updatePracticeAttempt(user.id, pathname.split('/').pop(), await readJson(req, 256 * 1024)) });
+  if (pathname === '/api/history' && req.method === 'GET') return json(res, 200, await historyFor(user.id));
+  if (pathname === '/api/concepts' && req.method === 'GET') return json(res, 200, { concepts:await conceptsFor(user.id) });
+  return null;
 }
 async function handleApi(req, res, pathname, url) {
   if (pathname === '/api/ai/status' && req.method === 'GET') return json(res, 200, providerStatus());
@@ -116,6 +128,7 @@ async function handleApi(req, res, pathname, url) {
   if (pathname === '/api/me' && req.method === 'GET') { try { const user=await requireUser(req); return json(res, 200, { user, profile:await profileFor(user.id) }); } catch (error) { return json(res, 401, { error:error.message, code:'AUTH_REQUIRED' }); } }
   if (pathname === '/api/profile') { try { return await handleProfile(req, res, await requireUser(req)); } catch (error) { return json(res, error.statusCode || 500, { error:error.message, code:error.statusCode === 401 ? 'AUTH_REQUIRED' : 'PROFILE_FAILED' }); } }
   if (pathname === '/api/sessions') { try { return await handleSessions(req, res, await requireUser(req)); } catch (error) { return json(res, error.statusCode || 500, { error:error.message, code:error.statusCode === 401 ? 'AUTH_REQUIRED' : 'SESSIONS_FAILED' }); } }
+  if (pathname === '/api/dashboard' || pathname === '/api/practice' || pathname === '/api/practice/attempts' || pathname.startsWith('/api/practice/attempts/') || pathname === '/api/history' || pathname === '/api/concepts') { try { const user=await requireUser(req); return await handleLearningApi(req, res, pathname, url, user); } catch (error) { return json(res, error.statusCode || 500, { error:error.message, code:error.statusCode === 401 ? 'AUTH_REQUIRED' : 'LEARNING_API_FAILED' }); } }
   if (pathname === '/api/ai/mentor' && req.method === 'POST') return handleMentor(req, res);
   return null;
 }

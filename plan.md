@@ -2,7 +2,7 @@
 
 ## Current implementation status
 
-The application keeps the original vanilla HTML/CSS/JavaScript interface and now has the first three backend stages implemented. The Node server exposes static assets and JSON APIs. Managed MySQL is enabled, migration `001_initial` is applied, Manus OAuth creates database-backed application sessions using the Preview-compatible `webdev_app_session` cookie, and the mentor uses a structured provider abstraction with adaptive learner context and persisted AI-run evidence.
+The application keeps the original vanilla HTML/CSS/JavaScript interface and now has the first four backend stages implemented. The Node server exposes static assets and JSON APIs. Managed MySQL is enabled, additive migrations `001_initial` and `002_learning_persistence` are applied, Manus OAuth creates database-backed application sessions using the Preview-compatible `webdev_app_session` cookie, the mentor uses a structured provider abstraction with adaptive learner context and persisted AI-run evidence, and the dashboard/practice domain is now database-backed.
 
 ## Implemented backend structure
 
@@ -14,6 +14,7 @@ The application keeps the original vanilla HTML/CSS/JavaScript interface and now
 - `server/ai/provider.js`: managed Manus/OpenAI-compatible provider selection, live model discovery, retry behavior, JSON extraction, and validated mentor calls.
 - `server/ai/schemas.js`: structured mentor contract and application-level validation/normalization.
 - `server/ai/context.js`: profile, skills, progress, and recent session context assembly.
+- `server/learning.js`: dashboard metrics, recommendations, practice attempts, history, and concept progress.
 - `db/migrate.js`: deterministic additive migration runner.
 - `db/status.js`: migration inspection command.
 - `db/migrations/001_initial.sql`: users, profiles, skills, app sessions, learning sessions, messages, code snapshots, progress events, and AI run metadata.
@@ -58,4 +59,4 @@ Chosen: **Editorial developer studio**.
 
 ## Next stages
 
-The next implementation stage will persist the remaining dashboard/history/concept/practice experiences and improve recommendation scoring from accumulated skill evidence. Later work will add the portable OIDC adapter and complete production hardening with CSRF protection, rate limiting, security headers, structured logs, backup/export operations, and deployment rehearsals. AI quality and cost should be piloted on representative learner sessions before broad rollout.
+The next implementation stage will improve AI-based practice evaluation, recommendation quality, and explicit learner feedback loops. Later work will add the portable OIDC adapter and complete production hardening with CSRF protection, rate limiting, security headers, structured logs, backup/export operations, and deployment rehearsals. AI quality and cost should be piloted on representative learner sessions before broad rollout.

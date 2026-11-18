@@ -22,7 +22,7 @@ Then open `http://localhost:3000`.
 
 ### Database — Stage 1 complete
 
-Managed MySQL is enabled and migration `001_initial` is applied. The schema includes users, learner profiles, learner skills, application sessions, learning sessions, session messages, code snapshots, progress events, and AI-run metadata, with ownership foreign keys and indexes.
+Managed MySQL is enabled and migrations `001_initial` and `002_learning_persistence` are applied. The schema includes users, learner profiles, learner skills, application sessions, learning sessions, session messages, code snapshots, progress events, AI-run metadata, practice exercises, practice attempts, concept catalog/progress, learner recommendations, and materialized dashboard metrics, with ownership foreign keys and indexes.
 
 ### Authentication — Stage 2 complete
 
@@ -36,6 +36,10 @@ The adaptive mentor contract supports analysis, progressive hints, explanations,
 
 The existing mentor UI now calls the live workflows for Analyze, Hint, Explain, Solution, and Exercise actions. It renders validated response fields only and retains the learner’s code and question when a provider failure occurs.
 
+### Adaptive dashboard and practice persistence — Stage 4 complete
+
+The dashboard now derives its learning pulse, streak, current thread, recent sessions, and recommended next exercise from authenticated database records. The practice library is seeded as local database content and supports owned attempts with started, submitted, completed, and abandoned states, saved source code, answer text, hint counts, completion timestamps, and progress events. Concept cards are backed by a catalog and learner-specific proficiency/confidence evidence. Recommendations are ranked from current focus, skill gaps, difficulty, and completed-attempt history.
+
 ## API endpoints
 
 - `GET /api/health` — database readiness and AI-provider configuration.
@@ -48,6 +52,12 @@ The existing mentor UI now calls the live workflows for Analyze, Hint, Explain, 
 - `GET /api/sessions` and `POST /api/sessions` — list or create owned learning sessions and code snapshots.
 - `GET /api/ai/status` — reports provider readiness and selected/available model state.
 - `POST /api/ai/mentor` — authenticated structured mentor workflow. Set `action` to `analysis`, `hint`, `explanation`, `review`, `solution`, or `exercise`.
+- `GET /api/dashboard` — authenticated dashboard metrics, current thread, recent sessions, and recommendation.
+- `GET /api/practice` — authenticated exercise library with the learner’s latest attempt state.
+- `POST /api/practice/attempts` — starts an owned practice attempt and linked practice session.
+- `PATCH /api/practice/attempts/:id` — persists source code, answer text, hint count, status, score, and completion.
+- `GET /api/history` — returns persisted learning sessions and practice attempts.
+- `GET /api/concepts` — returns the concept catalog joined with learner-specific progress.
 
 ## Folder structure
 
@@ -65,12 +75,15 @@ codecompass/
 ├── db/
 │   ├── migrate.js
 │   ├── status.js
-│   └── migrations/001_initial.sql
+│   └── migrations/
+│       ├── 001_initial.sql
+│       └── 002_learning_persistence.sql
 ├── server/
 │   ├── auth.js
 │   ├── config.js
 │   ├── db.js
 │   ├── http.js
+│   ├── learning.js
 │   └── ai/
 │       ├── context.js
 │       ├── provider.js
@@ -82,6 +95,6 @@ codecompass/
 
 ## Remaining implementation stages
 
-Stage 4 remains focused on richer adaptive learning persistence: completing dashboard/history/concept/practice data models, explicit practice attempts and completion states, and recommendation scoring across languages and topics.
+Stage 4 is complete. Dashboard/history/concept/practice views now read persisted user-owned data, practice attempts have explicit lifecycle states, and recommendations are stored and ranked from learner evidence.
 
 Stage 5 remains production hardening and portability: external OIDC support, CSRF protection for all state-changing browser requests, rate limiting, security headers, structured operational logs, backup/export procedures, and a final production deployment rehearsal. AI quality and cost should also be piloted on representative learner sessions before broad production rollout.

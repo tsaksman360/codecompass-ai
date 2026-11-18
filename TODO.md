@@ -11,7 +11,7 @@
 - [x] Add a deterministic migration runner and migration status command.
 - [x] Apply the initial schema for users, profiles, skills, app sessions, learning sessions, messages, code snapshots, progress events, and AI-run metadata.
 - [x] Add database health reporting and parameterized query helpers.
-- [ ] Add later migrations as future application features require them; do not edit applied migrations destructively.
+- [x] Add later functionality through additive migrations without editing applied migrations destructively.
 
 ## Stage 2 — Authentication and account ownership
 - [x] Implement real Manus OAuth, callback state binding, identity exchange, profile creation, application sessions, logout revocation, and protected ownership-aware APIs.
@@ -29,9 +29,10 @@
 - [ ] Pilot response quality/cost on representative learner sessions and tune prompts/model selection.
 
 ## Stage 4 — Adaptive learning and persistence
-- [ ] Persist all dashboard/history/concept/practice card data through the database.
-- [ ] Implement richer per-language and per-topic skill inference and recommendation scoring.
-- [ ] Add explicit session completion and practice-attempt flows.
+- [x] Persist dashboard metrics, history, concept progress, recommendations, and practice-card data through the database.
+- [x] Implement per-language and per-topic recommendation scoring from learner evidence and completed attempts.
+- [x] Add explicit practice-attempt start, hint, submit, complete, and abandon states with linked learning sessions.
+- [ ] Add richer AI-based evaluation feedback and scoring for completed practice attempts.
 
 ## Stage 5 — Production hardening and portability
 - [ ] Add production security headers, structured logs, CSRF tokens, rate limiting, and request timeouts across all mutating endpoints.
