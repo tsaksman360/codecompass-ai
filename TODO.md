@@ -14,29 +14,26 @@
 - [ ] Add later migrations as future application features require them; do not edit applied migrations destructively.
 
 ## Stage 2 — Authentication and account ownership
-- [x] Implement real Manus OAuth login, callback, state binding, and server-side identity exchange.
-- [x] Create and update the local user record from the authenticated Manus identity.
-- [x] Create the learner profile on first authentication.
-- [x] Issue and validate the Preview-compatible `webdev_app_session` cookie.
-- [x] Store application sessions in the database and revoke them on logout.
-- [x] Add authenticated `/api/me`, `/api/profile`, and `/api/sessions` routes with ownership checks.
+- [x] Implement real Manus OAuth, callback state binding, identity exchange, profile creation, application sessions, logout revocation, and protected ownership-aware APIs.
 - [x] Wire sign-in state and authenticated profile/session actions into the existing UI without redesigning it.
 - [ ] Add the portable external OIDC adapter for non-Manus deployments.
-- [ ] Complete CSRF protection and rate limiting for all state-changing endpoints.
+- [ ] Complete CSRF protection and rate limiting for all state-changing browser endpoints.
 
 ## Stage 3 — Genuine AI mentor workflows
-- [ ] Use the managed Manus LLM service or a configured OpenAI-compatible provider through a provider abstraction.
-- [ ] Implement validated structured workflows for code analysis, progressive hints, explanations, code reviews, solution generation, and exercise generation.
-- [ ] Replace curated demo mentor responses with live provider responses; never claim demo output is live AI.
-- [ ] Persist AI-run metadata, failures, usage, and retry state.
+- [x] Add a provider abstraction for the managed Manus LLM route and OpenAI-compatible deployments.
+- [x] Discover the live managed model catalog instead of relying on an undocumented hardcoded model.
+- [x] Add retryable provider calls, empty-output handling, JSON extraction, schema validation, and usage capture.
+- [x] Implement adaptive context from learner profile, skill evidence, progress events, and session history.
+- [x] Implement structured analysis, progressive hints, explanations, reviews, solution generation, and exercise generation workflows through one validated mentor contract.
+- [x] Persist learner messages, mentor messages, AI runs, progress events, and skill signals.
+- [ ] Pilot response quality/cost on representative learner sessions and tune prompts/model selection.
 
 ## Stage 4 — Adaptive learning and persistence
-- [ ] Persist all dashboard, history, concept, practice, attempt, and progress data through the database.
-- [ ] Implement per-language and per-topic skill inference.
-- [ ] Generate similar exercises from real learner evidence.
-- [ ] Update recommendations and proficiency snapshots from completed interactions.
+- [ ] Persist all dashboard/history/concept/practice card data through the database.
+- [ ] Implement richer per-language and per-topic skill inference and recommendation scoring.
+- [ ] Add explicit session completion and practice-attempt flows.
 
 ## Stage 5 — Production hardening and portability
-- [ ] Add production security headers, structured logs, CSRF tokens, rate limiting, and request timeouts.
+- [ ] Add production security headers, structured logs, CSRF tokens, rate limiting, and request timeouts across all mutating endpoints.
 - [ ] Add external database/OIDC deployment instructions and a portable production configuration.
 - [ ] Run the final production deployment rehearsal and document backup/export operations.
