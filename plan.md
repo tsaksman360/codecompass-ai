@@ -10,10 +10,18 @@ CodeCompass AI will be a managed web project served by a small Node HTTP server 
 - `css/style.css`: design tokens, responsive layout, component styling, light/dark themes, editor and workspace styling.
 - `js/main.js`: app state, navigation, interactions, local persistence, editor behavior, and render helpers.
 - `assets/images/frame-studios-logo.png`: supplied official Frame Studios logo.
-- `server.js`: static file server and honest AI provider status endpoint.
+- `server.js`: static file server, public health endpoint, secure AI proxy, same-origin validation, rate limiting, security headers, explicit/discovered model selection, isolated discovery cache, and redacted provider error logging.
 - `package.json`: zero-dependency start script.
 - `.env.example`: optional provider configuration names only.
 - `public/manus-routes.json`: declared page route.
+
+### Static hardening decisions
+
+- Browser-originated AI POST requests are checked against `APP_ORIGIN` or the current public request origin. Originless requests remain available for command-line/server-to-server use because this checkout has no authenticated browser session layer.
+- AI requests have a dedicated in-memory rate bucket; other future writes have a separate bucket. This is appropriate for the standalone single-process build but must move to a shared store before horizontal scaling.
+- `AI_MODEL` is the production-preferred model selector. Optional `/models` discovery runs only when the explicit model is absent and `AI_MODEL_DISCOVERY=true`; its cache key includes provider, base URL, API-key fingerprint, and discovery policy.
+- Provider failures return stable generic error codes to clients and log only request ID, provider, sanitized endpoint, model, status, and safe error text. Prompts, code, questions, credentials, and authorization values are excluded.
+- Progressive hints are a frontend state machine from level 1 through level 5. Each request carries its current level, the server clamps it, and the sequence resets when the session is cleared or saved.
 
 ## Design
 

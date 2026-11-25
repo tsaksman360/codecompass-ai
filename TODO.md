@@ -31,3 +31,17 @@
 - Use HTML5, vanilla CSS3, and vanilla ES6+ JavaScript only for the frontend.
 - Keep API keys server-side, keep AI integration provider-independent, and provide `.env.example` when configuration is required.
 - Provide complete editable source code, required assets, clean folder structure, and local run instructions.
+
+## Static-build hardening completed
+- [x] Apply strict same-origin checks to the existing state-changing AI request and reject disallowed browser origins.
+- [x] Add in-memory rate limiting with a stricter AI request budget and `Retry-After` responses.
+- [x] Add security headers without blocking the cross-site managed Preview iframe.
+- [x] Return generic production-safe provider errors while logging request IDs and non-sensitive provider diagnostics server-side.
+- [x] Support explicit `AI_MODEL` selection with optional provider model discovery and configuration-scoped discovery caching.
+- [x] Advance frontend progressive hints from level 1 through level 5 and reset the sequence when a session is cleared or saved.
+
+## Full-stack production work still outstanding in this checkout
+- [ ] Add real authentication and database-backed ownership before claiming protection for authenticated routes; this static checkout has no auth, database, or learner-proficiency modules.
+- [ ] Add demonstrated-vs-AI-inferred proficiency calculations once learner profiles, attempts, and progress tables exist.
+- [ ] Replace the single-process in-memory rate limiter with a shared store for multi-instance production deployment.
+- [ ] Add automated unit, API, browser, and security regression tests in CI.

@@ -13,7 +13,9 @@ npm start
 
 Then open `http://localhost:3000` in a browser. The application is served by `server.js`; it does not require Manus services, a build tool, a framework, or an internet connection for its interface, fonts, logo, and demo interactions.
 
-To connect a real OpenAI-compatible provider, copy `.env.example` to `.env` and fill in `AI_PROVIDER`, `AI_BASE_URL`, `AI_API_KEY`, and `AI_MODEL`. The key remains server-side. Without those values, the application stays in clearly labelled guided demo mode and does not pretend static guidance is live AI.
+To connect a real OpenAI-compatible provider, copy `.env.example` to `.env` and fill in `AI_PROVIDER`, `AI_BASE_URL`, and `AI_API_KEY`. Set `AI_MODEL` explicitly for production. If it is empty and `AI_MODEL_DISCOVERY=true`, the server can discover a model through `/models`; discovery is cached by provider configuration and API-key fingerprint. The key remains server-side. Without those values, the application stays in clearly labelled guided demo mode and does not pretend static guidance is live AI.
+
+The current static server also applies same-origin validation to browser-originated AI POST requests, separate in-memory rate limits for AI and other writes, security headers compatible with managed Preview embedding, request IDs, and generic client-facing provider errors. Provider failures are logged server-side without prompts, code, questions, authorization values, or API keys.
 
 ## Folder structure
 
@@ -49,7 +51,7 @@ The project contains no `node_modules`, framework scaffold, frontend build depen
 | Dashboard, navigation, responsive layout, and all six product views | Fully functional locally | View switching and UI controls work without a backend. |
 | Code editor, language selection, line numbers, conservative formatting | Fully functional locally | The editor is a maintainable textarea-based editor with no framework dependency. |
 | Theme toggle, learner name, session save, history search, notes export | Fully functional locally | These use browser `localStorage` or a client-side text download. |
-| Guided hints, concept explanations, and solution reveal controls | Guided demo data | The interactions are real, but their current responses are intentionally curated demo guidance. |
+| Guided hints, concept explanations, and solution reveal controls | Functional static workflow | Hints advance from level 1 through level 5 and reset when a session is cleared or saved; live requests include the current level when a provider is configured. |
 | Dashboard metrics, exercises, concept scores, and recent sessions | Mock/example data | The UI is populated with realistic product examples; no database is connected. |
 | AI provider status endpoint | Fully functional backend | `GET /api/ai/status` reports whether server-side provider settings are complete. |
 | Live mentor endpoint | Backend-ready, requires provider | `POST /api/ai/mentor` forwards requests to the configured OpenAI-compatible provider without exposing the API key. It returns a clear 503 setup state when unconfigured. |
@@ -59,7 +61,8 @@ The project contains no `node_modules`, framework scaffold, frontend build depen
 ## Server endpoints
 
 - `GET /api/ai/status` — returns the honest provider configuration state.
-- `POST /api/ai/mentor` — accepts `{ "question", "code", "language", "level" }` and forwards a structured tutoring request when a provider is configured.
+- `POST /api/ai/mentor` — accepts `{ "action", "hintLevel", "question", "code", "language", "level" }`, applies origin/rate-limit checks, and forwards a structured tutoring request when a provider is configured.
+- `GET /api/health` — unauthenticated service and AI readiness check.
 - `GET /manus-routes.json` — serves the route manifest.
 - Any other static path — serves files from the project root.
 
