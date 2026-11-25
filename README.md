@@ -1,6 +1,6 @@
 # CodeCompass AI
 
-CodeCompass AI is a premium adaptive programming mentor interface for Frame Studios. The frontend remains entirely vanilla HTML5, CSS3, and ES6+ JavaScript. The backend now includes managed MySQL persistence, real Manus OAuth application sessions, and genuine structured AI mentor workflows. The existing UI, branding, layout, colors, and visual styling are preserved.
+CodeCompass AI is a premium adaptive programming mentor interface for Frame Studios. The frontend remains entirely vanilla HTML5, CSS3, and ES6+ JavaScript. The backend includes managed MySQL persistence, real Manus OAuth application sessions, and genuine structured AI mentor workflows. The existing UI, branding, layout, colors, and visual styling are preserved.
 
 ## Local development
 
@@ -11,34 +11,43 @@ cp .env.example .env
 # Set DATABASE_URL. For local/external sign-in, also provide the OAuth variables.
 npm install
 npm run migrate
+npm run db:status
 npm start
 ```
 
 Then open `http://localhost:3000`.
 
-`npm run migrate` is deterministic and additive. It creates the `schema_migrations` table and applies files under `db/migrations/` once. `npm run db:status` reports applied migrations. Managed Manus development supplies the database, OAuth, and built-in LLM credentials. Independent deployments may use the OpenAI-compatible `AI_BASE_URL`, `AI_API_KEY`, and `AI_MODEL` settings.
+`npm run migrate` is deterministic and additive. It creates the `schema_migrations` table and applies files under `db/migrations/` once. Managed Manus development supplies the database, OAuth, and built-in LLM credentials. Independent deployments may use the OpenAI-compatible `AI_BASE_URL`, `AI_API_KEY`, and explicit `AI_MODEL` settings.
 
 ## Current backend implementation
 
-### Database — Stage 1 complete
+### Database and evidence model — complete
 
-Managed MySQL is enabled and migrations `001_initial` and `002_learning_persistence` are applied. The schema includes users, learner profiles, learner skills, application sessions, learning sessions, session messages, code snapshots, progress events, AI-run metadata, practice exercises, practice attempts, concept catalog/progress, learner recommendations, and materialized dashboard metrics, with ownership foreign keys and indexes.
+Managed MySQL migrations `001_initial`, `002_learning_persistence`, and additive migration `003_skill_evidence_separation` provide users, profiles, skills, application sessions, learning sessions, messages, code snapshots, progress events, AI-run metadata, practice exercises, practice attempts, concept catalog/progress, learner recommendations, and dashboard metrics. Migration 003 preserves the existing columns while adding separate inferred and demonstrated skill evidence fields. Existing legacy skill values are treated as prior AI-inferred evidence during the additive backfill.
 
-### Authentication — Stage 2 complete
+### Authentication — complete for Manus deployments
 
-The application uses real Manus OAuth by default. The flow includes state/nonce binding, server-side authorization-code exchange, identity lookup, user upsert, learner-profile creation, signed HS256 application sessions, database-backed session records, logout/revocation, ownership-aware API guards, and the Preview-compatible `webdev_app_session` cookie. Secure Preview cookies use `SameSite=None; Secure`; local HTTP uses `SameSite=Lax`.
+The application uses real Manus OAuth by default. The flow includes state/nonce binding, server-side authorization-code exchange, identity lookup, user upsert, learner-profile creation, signed HS256 application sessions, database-backed session records, logout/revocation, ownership-aware API guards, and the Preview-compatible `webdev_app_session` cookie. Secure Preview cookies use `SameSite=None; Secure`; local HTTP uses `SameSite=Lax`. Portable external OIDC remains outstanding.
 
-### Genuine AI and adaptive mentor — Stage 3 complete
+### Genuine AI and adaptive mentor — complete
 
-The server now selects the managed Manus LLM route when its supplied credentials are present and supports an OpenAI-compatible provider for independent deployments. Managed model selection queries the live catalog and currently resolves to an available coding-capable model rather than relying on an undocumented hardcoded ID. Provider calls use bounded timeouts, transient retry behavior, empty-output handling, JSON extraction, and application-level schema validation.
+The server supports the managed Manus LLM route and OpenAI-compatible providers. Production can explicitly select `AI_MODEL` (or `MANUS_LLM_MODEL`); automatic catalog discovery is an optional fallback controlled by `AI_MODEL_DISCOVERY`. Discovery caches are isolated by provider kind, normalized base URL, API-key fingerprint, and discovery policy. Provider calls use bounded timeouts, transient retry behavior, empty-output handling, JSON extraction, and application-level schema validation.
 
-The adaptive mentor contract supports analysis, progressive hints, explanations, code reviews, solution generation, and exercise generation. Each request incorporates the learner profile, current skills, recent progress events, and recent session messages. Learner attempts and mentor responses are persisted. AI runs record provider, model, usage, latency, workflow, and failure state. Structured learner skill signals update `learner_skills`, and the mentor can update the learner model summary on the profile.
+The adaptive mentor contract supports analysis, progressive hints, explanations, code reviews, solution generation, and exercise generation workflows. Each request incorporates the learner profile, separate skill evidence tracks, recent progress events, and recent session messages. Learner attempts and mentor responses are persisted. AI runs record provider, model, usage, latency, workflow, and failure state. Technical provider failures are structured and redacted in server logs; clients receive stable generic error messages and a request ID.
 
-The existing mentor UI now calls the live workflows for Analyze, Hint, Explain, Solution, and Exercise actions. It renders validated response fields only and retains the learner’s code and question when a provider failure occurs.
+### Adaptive dashboard and practice persistence — complete
 
-### Adaptive dashboard and practice persistence — Stage 4 complete
+The dashboard derives its learning pulse, streak, current thread, recent sessions, and recommended next exercise from authenticated database records. The practice library is seeded as local database content and supports owned attempts with started, submitted, completed, and abandoned states, saved source code, answer text, hint counts, completion timestamps, and progress events. Completed attempts update demonstrated evidence only; mentor learned signals update inferred evidence only. Concept and recommendation APIs expose both tracks and use demonstrated evidence when it exists, falling back to inferred evidence for learners without attempts.
 
-The dashboard now derives its learning pulse, streak, current thread, recent sessions, and recommended next exercise from authenticated database records. The practice library is seeded as local database content and supports owned attempts with started, submitted, completed, and abandoned states, saved source code, answer text, hint counts, completion timestamps, and progress events. Concept cards are backed by a catalog and learner-specific proficiency/confidence evidence. Recommendations are ranked from current focus, skill gaps, difficulty, and completed-attempt history.
+## Security hardening — complete for the current single-instance runtime
+
+- Every state-changing `/api` request is required to carry a matching `Origin` or `Referer`; when both are present they must agree. OAuth callback state validation remains a separate control.
+- In-memory mutation and stricter AI rate limits return `429`, `Retry-After`, and rate-limit headers. These limits are per process and must move to a shared store such as Redis before horizontal scaling.
+- Responses include `X-Content-Type-Options`, strict referrer policy, permissions policy, a self-hosted CSP, and request IDs. No `X-Frame-Options` or restrictive `frame-ancestors` policy is sent, so managed Preview remains embeddable.
+- API failures use stable generic client messages and codes. Structured logs redact authorization values, cookies, API keys, prompts, questions, code, request bodies, response bodies, and query-bearing URLs.
+- The frontend advances hint requests from level 1 through level 5, caps further requests at level 5, and resets the counter on clear/new practice attempt; the backend applies the same ceiling and persisted practice attempts retain the hint count.
+- Completed practice attempts are terminal and cannot be reopened to duplicate demonstrated evidence.
+- Independent production deployments must set `APP_ORIGIN` to the exact browser origin and use a proxy that overwrites, rather than forwards client-supplied, `X-Forwarded-Host` and `X-Forwarded-Proto` headers; managed Preview supplies the trusted forwarding boundary.
 
 ## API endpoints
 
@@ -46,18 +55,18 @@ The dashboard now derives its learning pulse, streak, current thread, recent ses
 - `GET /api/auth/status` — current authenticated user/profile state.
 - `GET /api/auth/login?origin=<browser-origin>` — starts Manus OAuth with a bound state cookie.
 - `GET /api/auth/callback` — validates state, exchanges the authorization code, creates the app user/session, and redirects to `/`.
-- `POST /api/auth/logout` — revokes the database-backed app session and clears the cookie.
+- `POST /api/auth/logout` — same-origin session revocation and cookie clearing.
 - `GET /api/me` — returns the authenticated user and profile.
-- `GET /api/profile` and `PATCH /api/profile` — read and persist validated learner profile fields.
-- `GET /api/sessions` and `POST /api/sessions` — list or create owned learning sessions and code snapshots.
-- `GET /api/ai/status` — reports provider readiness and selected/available model state.
-- `POST /api/ai/mentor` — authenticated structured mentor workflow. Set `action` to `analysis`, `hint`, `explanation`, `review`, `solution`, or `exercise`.
+- `GET /api/profile` and `PATCH /api/profile` — read or persist validated learner profile fields; PATCH is same-origin protected.
+- `GET /api/sessions` and `POST /api/sessions` — list or create owned learning sessions and code snapshots; POST is same-origin protected.
+- `GET /api/ai/status` — reports provider readiness, selected model, source, and discovery policy.
+- `POST /api/ai/mentor` — authenticated, same-origin, rate-limited structured mentor workflow. Set `action` to `analysis`, `hint`, `explanation`, `review`, `solution`, or `exercise`.
 - `GET /api/dashboard` — authenticated dashboard metrics, current thread, recent sessions, and recommendation.
 - `GET /api/practice` — authenticated exercise library with the learner’s latest attempt state.
-- `POST /api/practice/attempts` — starts an owned practice attempt and linked practice session.
-- `PATCH /api/practice/attempts/:id` — persists source code, answer text, hint count, status, score, and completion.
+- `POST /api/practice/attempts` — same-origin, rate-limited start of an owned practice attempt and linked session.
+- `PATCH /api/practice/attempts/:id` — same-origin, rate-limited persistence of source code, answer text, hint count, status, score, and completion.
 - `GET /api/history` — returns persisted learning sessions and practice attempts.
-- `GET /api/concepts` — returns the concept catalog joined with learner-specific progress.
+- `GET /api/concepts` — returns the concept catalog joined with inferred and demonstrated learner progress.
 
 ## Folder structure
 
@@ -77,13 +86,16 @@ codecompass/
 │   ├── status.js
 │   └── migrations/
 │       ├── 001_initial.sql
-│       └── 002_learning_persistence.sql
+│       ├── 002_learning_persistence.sql
+│       └── 003_skill_evidence_separation.sql
 ├── server/
 │   ├── auth.js
 │   ├── config.js
 │   ├── db.js
 │   ├── http.js
 │   ├── learning.js
+│   ├── logger.js
+│   ├── security.js
 │   └── ai/
 │       ├── context.js
 │       ├── provider.js
@@ -93,8 +105,8 @@ codecompass/
 └── TODO.md
 ```
 
-## Remaining implementation stages
+## Production readiness status
 
-Stage 4 is complete. Dashboard/history/concept/practice views now read persisted user-owned data, practice attempts have explicit lifecycle states, and recommendations are stored and ranked from learner evidence.
+Complete for the current single-instance Manus runtime: vanilla frontend, local assets, database migrations, Manus OAuth, genuine AI workflows, adaptive persistence, strict origin validation, in-memory rate limiting, security headers, safe error envelopes, structured redacted logging, explicit model configuration, isolated catalog caching, progressive hint persistence, and separate inferred/demonstrated proficiency evidence.
 
-Stage 5 remains production hardening and portability: external OIDC support, CSRF protection for all state-changing browser requests, rate limiting, security headers, structured operational logs, backup/export procedures, and a final production deployment rehearsal. AI quality and cost should also be piloted on representative learner sessions before broad production rollout.
+Still outstanding before a broad independent production rollout: external OIDC adapter, shared distributed rate limiting, representative AI quality/cost pilot, richer AI-based practice evaluation, backup/export rehearsal, and a final deployment rehearsal against the target provider/database. See `TODO.md` for the tracked list.
