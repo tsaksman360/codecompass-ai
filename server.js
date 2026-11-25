@@ -2,134 +2,145 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { loadDotEnv, publicOriginFromRequest } = require('./server/config');
+const { databaseUrl, databaseHealth, query, execute } = require('./server/db');
+const { getAuthenticatedUser, requireUser, beginOAuth, finishOAuth, logout } = require('./server/auth');
+const { send, json, redirect, readJson, safePath } = require('./server/http');
+const { providerStatus, runMentor } = require('./server/ai/provider');
+const { learnerContext, contextPrompt } = require('./server/ai/context');
+const { dashboardFor, practiceFor, historyFor, conceptsFor, startPracticeAttempt, updatePracticeAttempt, refreshDashboardMetrics } = require('./server/learning');
 
-function loadDotEnv() {
-  const envPath = path.join(__dirname, '.env');
-  if (!fs.existsSync(envPath)) return;
-  for (const line of fs.readFileSync(envPath, 'utf8').split(/\r?\n/)) {
-    const match = line.match(/^\s*([A-Z0-9_]+)\s*=\s*(.*)\s*$/);
-    if (match && !process.env[match[1]]) process.env[match[1]] = match[2].replace(/^['"]|['"]$/g, '');
-  }
-}
 loadDotEnv();
-
 const PORT = Number(process.env.PORT || 3000);
 const ROOT = __dirname;
-const MIME = { '.html':'text/html; charset=utf-8', '.css':'text/css; charset=utf-8', '.js':'text/javascript; charset=utf-8', '.json':'application/json; charset=utf-8', '.png':'image/png', '.jpg':'image/jpeg', '.svg':'image/svg+xml', '.ico':'image/x-icon' };
-const MODEL_CACHE = new Map();
-const LIMITS = {
-  ai: { windowMs: Number(process.env.AI_RATE_WINDOW_MS || 60_000), max: Number(process.env.AI_RATE_MAX || 12) },
-  writes: { windowMs: Number(process.env.WRITE_RATE_WINDOW_MS || 60_000), max: Number(process.env.WRITE_RATE_MAX || 30) }
-};
-const rateBuckets = new Map();
+const MIME = { '.html':'text/html; charset=utf-8', '.css':'text/css; charset=utf-8', '.js':'text/javascript; charset=utf-8', '.json':'application/json; charset=utf-8', '.png':'image/png', '.jpg':'image/jpeg', '.svg':'image/svg+xml', '.ttf':'font/ttf', '.txt':'text/plain; charset=utf-8' };
+const WORKFLOWS = new Set(['analysis','hint','explanation','solution','review','exercise']);
+const MESSAGE_TYPES = { analysis:'observation', hint:'hint', explanation:'explanation', solution:'solution', review:'review', exercise:'observation' };
 
-function requestId(req) { return String(req.headers['x-request-id'] || crypto.randomUUID()).slice(0, 80); }
-function safeEndpoint(value) { try { const url = new URL(value); return `${url.origin}${url.pathname}`; } catch { return '<invalid-provider-url>'; } }
-function logError(event, details = {}) {
-  const safe = { event, at: new Date().toISOString(), ...details };
-  delete safe.apiKey; delete safe.authorization; delete safe.prompt; delete safe.code; delete safe.question;
-  console.error(JSON.stringify(safe));
+async function profileFor(userId) {
+  const [rows] = await query('SELECT user_id, experience_level, learning_goal, teaching_style, solution_reveal_preference, plain_language_preference, celebrate_attempt_preference, theme, current_focus, adaptive_summary, created_at, updated_at FROM learner_profiles WHERE user_id=? LIMIT 1', [userId]);
+  return rows[0] || null;
 }
-function send(res, code, type, body, headers = {}) {
-  res.writeHead(code, {
-    'Content-Type': type,
-    'Cache-Control': 'no-store',
-    'X-Content-Type-Options': 'nosniff',
-    'Referrer-Policy': 'strict-origin-when-cross-origin',
-    'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), payment=()',
-    'Content-Security-Policy': "default-src 'self'; base-uri 'self'; form-action 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; font-src 'self' data:",
-    ...headers
-  });
-  res.end(body);
-}
-function json(res, code, payload, headers = {}) { return send(res, code, 'application/json; charset=utf-8', JSON.stringify(payload), headers); }
-function publicOrigin(req) {
-  if (process.env.APP_ORIGIN) return process.env.APP_ORIGIN.replace(/\/$/, '');
-  const proto = String(req.headers['x-forwarded-proto'] || 'http').split(',')[0].trim();
-  const host = String(req.headers['x-forwarded-host'] || req.headers.host || `localhost:${PORT}`).split(',')[0].trim();
-  return `${proto}://${host}`;
-}
-function originAllowed(req) {
-  const origin = req.headers.origin;
-  if (!origin) return true; // allows CLI/server-to-server use; browser requests carry Origin.
-  try { return new URL(origin).origin === new URL(publicOrigin(req)).origin; } catch { return false; }
-}
-function clientKey(req) { return String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'unknown').split(',')[0].trim(); }
-function rateLimit(req, bucketName) {
-  const config = LIMITS[bucketName];
-  const key = `${bucketName}:${clientKey(req)}`;
-  const now = Date.now();
-  let bucket = rateBuckets.get(key);
-  if (!bucket || now - bucket.startedAt >= config.windowMs) bucket = { startedAt: now, count: 0 };
-  bucket.count += 1; rateBuckets.set(key, bucket);
-  if (rateBuckets.size > 5000) for (const [entryKey, entry] of rateBuckets) if (now - entry.startedAt >= config.windowMs) rateBuckets.delete(entryKey);
-  const retryAfter = Math.max(1, Math.ceil((bucket.startedAt + config.windowMs - now) / 1000));
-  return { allowed: bucket.count <= config.max, retryAfter, remaining: Math.max(0, config.max - bucket.count) };
-}
-function providerConfig() {
-  return { provider: process.env.AI_PROVIDER || 'none', baseUrl: String(process.env.AI_BASE_URL || '').replace(/\/$/, ''), apiKey: process.env.AI_API_KEY || '', explicitModel: process.env.AI_MODEL || '', discovery: process.env.AI_MODEL_DISCOVERY !== 'false' };
-}
-function cacheKey(config) {
-  const keyFingerprint = crypto.createHash('sha256').update(config.apiKey).digest('hex').slice(0, 16);
-  return `${config.provider}|${config.baseUrl}|${keyFingerprint}|${config.discovery}`;
-}
-async function discoverModel(config) {
-  const key = cacheKey(config); const ttl = Number(process.env.AI_MODEL_DISCOVERY_TTL_MS || 300_000); const cached = MODEL_CACHE.get(key);
-  if (cached && cached.expiresAt > Date.now()) return cached.model;
-  const response = await fetch(`${config.baseUrl}/models`, { headers: { Authorization: `Bearer ${config.apiKey}`, Accept: 'application/json' }, signal: AbortSignal.timeout(5000) });
-  if (!response.ok) throw new Error(`model discovery returned ${response.status}`);
-  const data = await response.json(); const models = Array.isArray(data.data) ? data.data : Array.isArray(data.models) ? data.models : [];
-  const ids = models.map(item => String(item.id || item.name || '')).filter(Boolean);
-  if (!ids.length) throw new Error('model discovery returned no usable models');
-  const model = ids.find(id => /code|instruct|chat|gpt|claude|llama|qwen/i.test(id)) || ids[0];
-  MODEL_CACHE.set(key, { model, expiresAt: Date.now() + ttl });
-  return model;
-}
-async function resolveModel(config) {
-  if (config.explicitModel) return { model: config.explicitModel, source: 'explicit' };
-  if (!config.discovery) return { model: null, source: 'disabled' };
-  return { model: await discoverModel(config), source: 'discovered' };
-}
-async function providerStatus() {
-  const config = providerConfig();
-  if (config.provider === 'none' || !config.baseUrl || !config.apiKey) return { configured: false, provider: null, model: null, modelSource: null, message: 'No AI provider is configured yet. Add server-side credentials to enable live mentor responses.' };
-  try { const selected = await resolveModel(config); return { configured: Boolean(selected.model), provider: config.provider, model: selected.model, modelSource: selected.source, message: selected.model ? 'Provider configured on the server.' : 'No model is configured.' }; }
-  catch (error) { logError('ai_model_status_failed', { provider: config.provider, baseUrl: safeEndpoint(config.baseUrl), message: error.message }); return { configured: false, provider: config.provider, model: null, modelSource: null, message: 'AI provider is configured but model selection is unavailable.' }; }
-}
-function readBody(req, maxBytes = 512 * 1024) { return new Promise((resolve, reject) => { let body = ''; req.on('data', chunk => { body += chunk; if (Buffer.byteLength(body) > maxBytes) { reject(new Error('request body too large')); req.destroy(); } }); req.on('end', () => resolve(body)); req.on('error', reject); }); }
-async function handleMentor(req, res, id) {
-  if (!originAllowed(req)) return json(res, 403, { error: 'Request origin is not allowed.', code: 'ORIGIN_REJECTED' });
-  const limit = rateLimit(req, 'ai'); if (!limit.allowed) return json(res, 429, { error: 'Too many mentor requests. Please try again shortly.', code: 'RATE_LIMITED' }, { 'Retry-After': String(limit.retryAfter), 'X-RateLimit-Remaining': '0' });
-  const config = providerConfig();
+async function authStatus(req) {
   try {
-    if (config.provider === 'none' || !config.baseUrl || !config.apiKey) return json(res, 503, { configured: false, error: 'Live mentor service is not configured.', code: 'AI_NOT_CONFIGURED' });
-    const selected = await resolveModel(config);
-    if (!selected.model) return json(res, 503, { configured: false, error: 'No AI model is configured.', code: 'AI_MODEL_NOT_CONFIGURED' });
-    const input = JSON.parse(await readBody(req));
-    const action = String(input.action || 'analysis').slice(0, 32); const hintLevel = Math.max(1, Math.min(5, Number(input.hintLevel || input.hint_level || 1)));
-    const prompt = `You are CodeCompass, a patient adaptive programming mentor. Workflow: ${action}. If this is a hint request, provide hint level ${hintLevel} only and do not reveal the full solution unless explicitly requested. Learner level: ${input.level || 'Intermediate'}. Language: ${input.language || 'JavaScript'}. Code:\n${input.code || '(no code submitted)'}\nQuestion:\n${input.question || '(no question submitted)'}`;
-    const upstream = await fetch(`${config.baseUrl}/chat/completions`, { method:'POST', headers:{'Content-Type':'application/json','Authorization':`Bearer ${config.apiKey}`}, body:JSON.stringify({ model:selected.model, temperature:0.3, messages:[{role:'system',content:'You are a precise, encouraging programming tutor. Guide the learner and respect progressive disclosure.'},{role:'user',content:prompt}] }), signal: AbortSignal.timeout(Number(process.env.AI_TIMEOUT_MS || 30_000)) });
-    const data = await upstream.json().catch(() => ({}));
-    if (!upstream.ok) { logError('ai_provider_error', { requestId:id, provider:config.provider, model:selected.model, status:upstream.status }); return json(res, 502, { configured: true, error: 'The mentor service is temporarily unavailable.', code: 'AI_PROVIDER_ERROR' }); }
-    const answer = data.choices?.[0]?.message?.content;
-    if (!answer) { logError('ai_empty_response', { requestId:id, provider:config.provider, model:selected.model }); return json(res, 502, { configured: true, error: 'The mentor service returned no usable response.', code: 'AI_EMPTY_RESPONSE' }); }
-    return json(res, 200, { configured:true, provider:config.provider, model:selected.model, modelSource:selected.source, action, hintLevel, answer }, { 'X-RateLimit-Remaining': String(limit.remaining) });
-  } catch (error) {
-    logError('ai_request_failed', { requestId:id, provider:config.provider, baseUrl:safeEndpoint(config.baseUrl), message:error.message });
-    if (error instanceof SyntaxError) return json(res, 400, { error: 'The mentor request was not valid JSON.', code: 'INVALID_JSON' });
-    return json(res, 502, { configured: Boolean(config.apiKey && config.baseUrl), error: 'The mentor service is temporarily unavailable.', code: 'AI_REQUEST_FAILED' });
+    const user = await getAuthenticatedUser(req);
+    if (!user) return { authenticated:false, configured:Boolean(databaseUrl()), loginUrl:'/api/auth/login', message:databaseUrl() ? 'Sign in to save your learning progress.' : 'Database configuration is required for account sign-in.' };
+    return { authenticated:true, user, profile:await profileFor(user.id), logoutUrl:'/api/auth/logout' };
+  } catch { return { authenticated:false, configured:Boolean(databaseUrl()), loginUrl:'/api/auth/login', message:'Authentication is not available until the database is ready.' }; }
+}
+async function handleProfile(req, res, user) {
+  if (req.method === 'GET') return json(res, 200, { user, profile: await profileFor(user.id) });
+  if (req.method !== 'PATCH') return json(res, 405, { error:'Method not allowed.' });
+  const input = await readJson(req, 64 * 1024);
+  const allowed = { experience_level:['Beginner','Intermediate','Advanced'], learning_goal:String, teaching_style:String, solution_reveal_preference:Boolean, plain_language_preference:Boolean, celebrate_attempt_preference:Boolean, theme:['light','dark'], current_focus:String };
+  const updates = []; const values = [];
+  for (const [key, rule] of Object.entries(allowed)) {
+    if (!(key in input)) continue;
+    if (Array.isArray(rule) && !rule.includes(input[key])) return json(res, 400, { error:`Invalid ${key}.` });
+    if (rule === String && typeof input[key] !== 'string') return json(res, 400, { error:`Invalid ${key}.` });
+    if (rule === Boolean && typeof input[key] !== 'boolean') return json(res, 400, { error:`Invalid ${key}.` });
+    const value = Array.isArray(rule) ? input[key] : rule === String ? input[key].slice(0, 160) : input[key];
+    updates.push(`${key}=?`); values.push(value);
+  }
+  if (updates.length) { values.push(user.id); await execute(`UPDATE learner_profiles SET ${updates.join(', ')}, updated_at=CURRENT_TIMESTAMP(3) WHERE user_id=?`, values); }
+  return json(res, 200, { user, profile: await profileFor(user.id) });
+}
+async function handleSessions(req, res, user) {
+  if (req.method === 'GET') {
+    const [rows] = await query('SELECT id, session_type, title, language, topic, status, started_at, completed_at FROM learning_sessions WHERE user_id=? ORDER BY started_at DESC LIMIT 50', [user.id]);
+    return json(res, 200, { sessions:rows });
+  }
+  if (req.method !== 'POST') return json(res, 405, { error:'Method not allowed.' });
+  const input = await readJson(req, 64 * 1024);
+  const id = crypto.randomUUID(); const title = String(input.title || 'Untitled mentor session').slice(0, 255); const language = input.language ? String(input.language).slice(0, 80) : null; const topic = input.topic ? String(input.topic).slice(0, 120) : null;
+  await execute('INSERT INTO learning_sessions (id, user_id, session_type, title, language, topic) VALUES (?, ?, ?, ?, ?, ?)', [id, user.id, ['mentor','practice','review'].includes(input.session_type) ? input.session_type : 'mentor', title, language, topic]);
+  if (input.code) await execute('INSERT INTO code_snapshots (session_id, user_id, language, filename, source_code) VALUES (?, ?, ?, ?, ?)', [id, user.id, language || 'text', input.filename ? String(input.filename).slice(0, 255) : null, String(input.code).slice(0, 200000)]);
+  await refreshDashboardMetrics(user.id);
+  return json(res, 201, { session:{ id, title, language, topic, status:'active' } });
+}
+async function ensureMentorSession(user, input) {
+  const requested = typeof input.session_id === 'string' ? input.session_id : '';
+  if (requested) { const [rows] = await query('SELECT id FROM learning_sessions WHERE id=? AND user_id=? LIMIT 1', [requested, user.id]); if (rows[0]) return requested; }
+  const id = crypto.randomUUID();
+  await execute('INSERT INTO learning_sessions (id, user_id, session_type, title, language, topic) VALUES (?, ?, \'mentor\', ?, ?, ?)', [id, user.id, String(input.title || 'Adaptive mentor session').slice(0, 255), String(input.language || 'JavaScript').slice(0, 80), String(input.topic || input.language || 'programming').slice(0, 120)]);
+  return id;
+}
+function mentorMessages(input, context, action) {
+  const outputContract = `Return exactly one JSON object with these required keys: kind, headline, summary, diagnosis, next_step, hints, explanation, review_points, solution, exercise, confidence, should_reveal_solution, learned_signals, learner_model_update. kind must be ${action}. hints is an array of {level:number,text:string,rationale:string}. solution is a string or null. exercise is null or {title,prompt,starter_code,success_criteria}. learned_signals is an array of {skill_key,skill_type,evidence,direction,confidence}. Do not use Markdown fences or add commentary outside JSON.`;
+  const system = `You are CodeCompass, an adaptive programming mentor. Your job is to improve the learner's reasoning, not merely output code. Be precise, encouraging, and honest. Start from the learner's current evidence and profile. Use one smallest next step, then progressively deepen. Never invent runtime results. For solution workflow, explain the reasoning and reveal a solution only when requested. ${outputContract}`;
+  const user = `Learner context:\n${contextPrompt(context)}\n\nCurrent request:\n${JSON.stringify({ action, level:input.level, language:input.language, question:input.question, code:input.code, requestedHintLevel:input.hint_level }, null, 2).slice(0, 30000)}\n\nAdaptation rules: honor solution_reveal_preference, plain_language_preference, and teaching_style; distinguish a syntax error from a conceptual gap; attach skill signals only when the evidence supports them.`;
+  return [{ role:'system', content:system }, { role:'user', content:user }];
+}
+async function recordSkillSignals(userId, signals) {
+  for (const signal of signals || []) {
+    const scoreDelta = signal.direction === 'strengthen' ? Math.min(8, 2 + Number(signal.confidence || 0) * 4) : signal.direction === 'weaken' ? -Math.min(3, 1 + Number(signal.confidence || 0) * 2) : 0;
+    await execute(`INSERT INTO learner_skills (user_id, skill_type, skill_key, proficiency_score, confidence_score, evidence_count, last_evaluated_at) VALUES (?, ?, ?, ?, ?, 1, CURRENT_TIMESTAMP(3)) ON DUPLICATE KEY UPDATE proficiency_score=LEAST(100, GREATEST(0, proficiency_score + ?)), confidence_score=GREATEST(confidence_score, ?), evidence_count=evidence_count+1, last_evaluated_at=CURRENT_TIMESTAMP(3)`, [userId, signal.skill_type, signal.skill_key.slice(0, 120), Math.max(0, scoreDelta), Math.max(0, Math.min(1, Number(signal.confidence || 0))), scoreDelta, Math.max(0, Math.min(1, Number(signal.confidence || 0)))]);
   }
 }
+async function handleMentor(req, res) {
+  let user;
+  try { user = await requireUser(req); } catch (error) { return json(res, error.statusCode || 401, { error:error.message, code:'AUTH_REQUIRED' }); }
+  const status = providerStatus();
+  if (!status.configured) return json(res, 503, { ...status, code:'AI_PROVIDER_NOT_CONFIGURED' });
+  let aiRunId = null; let sessionId = null; const started = Date.now();
+  try {
+    const input = await readJson(req, 1024 * 1024); const action = WORKFLOWS.has(input.action) ? input.action : 'analysis';
+    input.question = String(input.question || '').slice(0, 6000); input.code = String(input.code || '').slice(0, 30000); input.language = String(input.language || 'JavaScript').slice(0, 80);
+    sessionId = await ensureMentorSession(user, input);
+    const context = await learnerContext(user.id, sessionId);
+    await execute('INSERT INTO session_messages (session_id, user_id, role, message_type, content) VALUES (?, ?, \'learner\', ?, ?)', [sessionId, user.id, input.question ? 'question' : 'attempt', JSON.stringify({ question:input.question, code:input.code, language:input.language })]);
+    if (input.code) await execute('INSERT INTO code_snapshots (session_id, user_id, language, filename, source_code) VALUES (?, ?, ?, ?, ?)', [sessionId, user.id, input.language, input.filename ? String(input.filename).slice(0, 255) : null, input.code]);
+    const [runRows] = await execute('INSERT INTO ai_runs (user_id, session_id, provider, model, workflow_type, status) VALUES (?, ?, ?, ?, ?, \'started\')', [user.id, sessionId, status.provider, status.model, action]); aiRunId = runRows.insertId;
+    const result = await runMentor(mentorMessages(input, context, action));
+    if (action === 'solution' && result.data.solution) result.data.should_reveal_solution = true;
+    if (action !== 'solution') { result.data.solution = null; result.data.should_reveal_solution = false; }
+    const latency = Date.now() - started; const usage = result.usage || {};
+    await execute('UPDATE ai_runs SET model=?, input_tokens=?, output_tokens=?, latency_ms=?, status=\'succeeded\' WHERE id=?', [result.model, usage.prompt_tokens || null, usage.completion_tokens || null, latency, aiRunId]);
+    const mentorContent = JSON.stringify(result.data);
+    await execute('INSERT INTO session_messages (session_id, user_id, role, message_type, content, is_solution) VALUES (?, ?, \'mentor\', ?, ?, ?)', [sessionId, user.id, MESSAGE_TYPES[action], mentorContent, action === 'solution' || result.data.should_reveal_solution ? 1 : 0]);
+    await execute('INSERT INTO progress_events (user_id, event_type, subject_key, metadata_json) VALUES (?, ?, ?, ?)', [user.id, 'mentor_workflow_completed', input.language, JSON.stringify({ action, confidence:result.data.confidence, sessionId, aiRunId })]);
+    await recordSkillSignals(user.id, result.data.learned_signals);
+    if (result.data.learner_model_update) await execute('UPDATE learner_profiles SET adaptive_summary=?, updated_at=CURRENT_TIMESTAMP(3) WHERE user_id=?', [result.data.learner_model_update.slice(0, 4000), user.id]);
+    await refreshDashboardMetrics(user.id);
+    return json(res, 200, { configured:true, provider:status.provider, model:result.model, session_id:sessionId, action, mentor:result.data, usage:result.usage || null });
+  } catch (error) {
+    if (aiRunId) await execute('UPDATE ai_runs SET latency_ms=?, status=\'failed\', error_code=? WHERE id=?', [Date.now() - started, String(error.code || error.message || 'AI_FAILURE').slice(0, 120), aiRunId]).catch(() => {});
+    const statusCode = error.code === 'AI_PROVIDER_NOT_CONFIGURED' ? 503 : error.status === 429 ? 429 : 502;
+    return json(res, statusCode, { configured:true, error:'The mentor workflow could not complete.', code:error.code || 'AI_WORKFLOW_FAILED', detail:error.message, session_id:sessionId });
+  }
+}
+async function handleLearningApi(req, res, pathname, url, user) {
+  if (pathname === '/api/dashboard' && req.method === 'GET') return json(res, 200, await dashboardFor(user.id));
+  if (pathname === '/api/practice' && req.method === 'GET') return json(res, 200, { exercises:await practiceFor(user.id, { language:url.searchParams.get('language'), topic:url.searchParams.get('topic') }) });
+  if (pathname === '/api/practice/attempts' && req.method === 'POST') return json(res, 201, { attempt:await startPracticeAttempt(user.id, await readJson(req, 64 * 1024)) });
+  if (pathname.startsWith('/api/practice/attempts/') && req.method === 'PATCH') return json(res, 200, { attempt:await updatePracticeAttempt(user.id, pathname.split('/').pop(), await readJson(req, 256 * 1024)) });
+  if (pathname === '/api/history' && req.method === 'GET') return json(res, 200, await historyFor(user.id));
+  if (pathname === '/api/concepts' && req.method === 'GET') return json(res, 200, { concepts:await conceptsFor(user.id) });
+  return null;
+}
+async function handleApi(req, res, pathname, url) {
+  if (pathname === '/api/ai/status' && req.method === 'GET') return json(res, 200, providerStatus());
+  if (pathname === '/api/health' && req.method === 'GET') { try { await databaseHealth(); return json(res, 200, { ok:true, database:true, ai:providerStatus().configured }); } catch { return json(res, 503, { ok:false, database:false, error:'Database is not ready.' }); } }
+  if (pathname === '/api/auth/status' && req.method === 'GET') return json(res, 200, await authStatus(req));
+  if (pathname === '/api/auth/login' && req.method === 'GET') { try { return redirect(res, await beginOAuth(req, res, url.searchParams.get('origin'))); } catch (error) { return json(res, error.statusCode || 503, { error:error.message, code:'AUTH_START_FAILED' }); } }
+  if (pathname === '/api/auth/callback' && req.method === 'GET') { if (url.searchParams.get('error')) return json(res, 400, { error:'OAuth sign-in was cancelled or denied.', detail:url.searchParams.get('error_description') || url.searchParams.get('error') }); try { const origin = await finishOAuth(req, res, url.searchParams.get('code'), url.searchParams.get('state')); return redirect(res, `${origin}/`); } catch (error) { return json(res, error.statusCode || 400, { error:error.message, code:'AUTH_CALLBACK_FAILED' }); } }
+  if (pathname === '/api/auth/logout' && req.method === 'POST') { await logout(req, res); return json(res, 200, { authenticated:false }); }
+  if (pathname === '/api/me' && req.method === 'GET') { try { const user=await requireUser(req); return json(res, 200, { user, profile:await profileFor(user.id) }); } catch (error) { return json(res, 401, { error:error.message, code:'AUTH_REQUIRED' }); } }
+  if (pathname === '/api/profile') { try { return await handleProfile(req, res, await requireUser(req)); } catch (error) { return json(res, error.statusCode || 500, { error:error.message, code:error.statusCode === 401 ? 'AUTH_REQUIRED' : 'PROFILE_FAILED' }); } }
+  if (pathname === '/api/sessions') { try { return await handleSessions(req, res, await requireUser(req)); } catch (error) { return json(res, error.statusCode || 500, { error:error.message, code:error.statusCode === 401 ? 'AUTH_REQUIRED' : 'SESSIONS_FAILED' }); } }
+  if (pathname === '/api/dashboard' || pathname === '/api/practice' || pathname === '/api/practice/attempts' || pathname.startsWith('/api/practice/attempts/') || pathname === '/api/history' || pathname === '/api/concepts') { try { const user=await requireUser(req); return await handleLearningApi(req, res, pathname, url, user); } catch (error) { return json(res, error.statusCode || 500, { error:error.message, code:error.statusCode === 401 ? 'AUTH_REQUIRED' : 'LEARNING_API_FAILED' }); } }
+  if (pathname === '/api/ai/mentor' && req.method === 'POST') return handleMentor(req, res);
+  return null;
+}
+
 const server = http.createServer(async (req, res) => {
-  const id = requestId(req); const url = new URL(req.url || '/', publicOrigin(req));
-  if (url.pathname === '/api/health' && req.method === 'GET') return json(res, 200, { ok:true, service:'codecompass', ai: (await providerStatus()).configured, timestamp:new Date().toISOString() });
-  if (url.pathname === '/api/ai/status' && req.method === 'GET') return json(res, 200, await providerStatus());
-  if (url.pathname === '/api/ai/mentor' && req.method === 'POST') return handleMentor(req, res, id);
-  if (req.method !== 'GET' && req.method !== 'HEAD') { const limit = rateLimit(req, 'writes'); if (!limit.allowed) return json(res, 429, { error:'Too many requests. Please try again shortly.', code:'RATE_LIMITED' }, { 'Retry-After':String(limit.retryAfter) }); if (!originAllowed(req)) return json(res, 403, { error:'Request origin is not allowed.', code:'ORIGIN_REJECTED' }); }
-  if (url.pathname === '/manus-routes.json') return send(res, 200, MIME['.json'], fs.readFileSync(path.join(ROOT, 'public', 'manus-routes.json')));
-  let requestPath = decodeURIComponent(url.pathname); if (requestPath === '/') requestPath = '/index.html';
-  const filePath = path.resolve(ROOT, `.${requestPath}`);
-  if (!filePath.startsWith(ROOT) || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) return send(res, 404, 'text/plain; charset=utf-8', 'Not found');
-  const ext = path.extname(filePath).toLowerCase(); return send(res, 200, MIME[ext] || 'application/octet-stream', fs.readFileSync(filePath));
+  try {
+    const url = new URL(req.url || '/', publicOriginFromRequest(req)); const pathname = url.pathname;
+    if (pathname.startsWith('/api/')) { const handled = await handleApi(req, res, pathname, url); if (handled !== null) return; return json(res, 404, { error:'API route not found.' }); }
+    if (pathname === '/manus-routes.json') return send(res, 200, 'application/json; charset=utf-8', fs.readFileSync(path.join(ROOT, 'public', 'manus-routes.json')));
+    let requestPath = safePath(req.url); if (!requestPath) return send(res, 400, 'text/plain; charset=utf-8', 'Bad request'); if (requestPath === '/') requestPath='/index.html';
+    const filePath = path.resolve(ROOT, `.${requestPath}`); if (!filePath.startsWith(`${ROOT}${path.sep}`) || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) return send(res, 404, 'text/plain; charset=utf-8', 'Not found');
+    const ext = path.extname(filePath).toLowerCase(); return send(res, 200, MIME[ext] || 'application/octet-stream', fs.readFileSync(filePath));
+  } catch (error) { if (res.headersSent) return res.end(); return json(res, error.statusCode || 500, { error:error.message || 'Internal server error.' }); }
 });
 server.listen(PORT, '0.0.0.0', () => console.log(`CodeCompass AI listening on ${PORT}`));

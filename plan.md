@@ -1,27 +1,38 @@
 # CodeCompass AI — Implementation & Design Plan
 
-## Implementation
+## Current implementation status
 
-CodeCompass AI will be a managed web project served by a small Node HTTP server with a fully vanilla frontend. The server serves static assets and exposes a provider-independent `/api/ai/status` endpoint that reports configuration honestly; no mock AI claims will be presented. The UI uses client-side view switching and localStorage for editable demo learner state, session history, theme, and preferences. The frontend remains HTML5, CSS3, and ES6+ JavaScript with no framework, TypeScript, JSX, or utility CSS.
+The application keeps the original vanilla HTML/CSS/JavaScript interface and now has the first four backend stages implemented. The Node server exposes static assets and JSON APIs. Managed MySQL is enabled, additive migrations `001_initial` and `002_learning_persistence` are applied, Manus OAuth creates database-backed application sessions using the Preview-compatible `webdev_app_session` cookie, the mentor uses a structured provider abstraction with adaptive learner context and persisted AI-run evidence, and the dashboard/practice domain is now database-backed.
 
-### Project structure
+## Implemented backend structure
+
+- `server.js`: HTTP server, API routing, static files, health endpoint, profile/session routes, OAuth callbacks, and AI proxy protection.
+- `server/config.js`: environment loading, public-origin calculation, cookie/security helpers, and configuration access.
+- `server/db.js`: pooled MySQL client, parameterized query helpers, and database health checks.
+- `server/auth.js`: Manus OAuth, state binding, authorization-code exchange, identity lookup, HS256 session tokens, session persistence, cookie handling, and logout revocation.
+- `server/http.js`: JSON responses, redirects, request parsing, and safe static path handling.
+- `server/ai/provider.js`: managed Manus/OpenAI-compatible provider selection, live model discovery, retry behavior, JSON extraction, and validated mentor calls.
+- `server/ai/schemas.js`: structured mentor contract and application-level validation/normalization.
+- `server/ai/context.js`: profile, skills, progress, and recent session context assembly.
+- `server/learning.js`: dashboard metrics, recommendations, practice attempts, history, and concept progress.
+- `db/migrate.js`: deterministic additive migration runner.
+- `db/status.js`: migration inspection command.
+- `db/migrations/001_initial.sql`: users, profiles, skills, app sessions, learning sessions, messages, code snapshots, progress events, and AI run metadata.
+
+## Frontend structure
 
 - `index.html`: application shell and semantic view containers.
 - `css/style.css`: design tokens, responsive layout, component styling, light/dark themes, editor and workspace styling.
-- `js/main.js`: app state, navigation, interactions, local persistence, editor behavior, and render helpers.
+- `js/main.js`: navigation, real auth state, profile persistence, authenticated session creation, existing local UI interactions, and provider status handling.
 - `assets/images/frame-studios-logo.png`: supplied official Frame Studios logo.
-- `server.js`: static file server, public health endpoint, secure AI proxy, same-origin validation, rate limiting, security headers, explicit/discovered model selection, isolated discovery cache, and redacted provider error logging.
-- `package.json`: zero-dependency start script.
-- `.env.example`: optional provider configuration names only.
+- `assets/fonts/`: locally vendored Manrope and DM Mono files.
 - `public/manus-routes.json`: declared page route.
 
-### Static hardening decisions
+## Database and authentication decisions
 
-- Browser-originated AI POST requests are checked against `APP_ORIGIN` or the current public request origin. Originless requests remain available for command-line/server-to-server use because this checkout has no authenticated browser session layer.
-- AI requests have a dedicated in-memory rate bucket; other future writes have a separate bucket. This is appropriate for the standalone single-process build but must move to a shared store before horizontal scaling.
-- `AI_MODEL` is the production-preferred model selector. Optional `/models` discovery runs only when the explicit model is absent and `AI_MODEL_DISCOVERY=true`; its cache key includes provider, base URL, API-key fingerprint, and discovery policy.
-- Provider failures return stable generic error codes to clients and log only request ID, provider, sanitized endpoint, model, status, and safe error text. Prompts, code, questions, credentials, and authorization values are excluded.
-- Progressive hints are a frontend state machine from level 1 through level 5. Each request carries its current level, the server clamps it, and the sequence resets when the session is cleared or saved.
+The managed database is MySQL-compatible and is shared between development and publication. The schema uses explicit ownership foreign keys and indexes. Migrations are committed and run through `npm run migrate`; they are not silently rewritten at application startup. The first migration is additive and safe to run repeatedly.
+
+Manus OAuth is the default application authentication provider. OAuth state is bound to a short-lived cookie, the authorization code is exchanged server-side, the identity is upserted into `users`, and a learner profile is created on first login. The app session JWT is signed with `MANUS_JWT_SECRET`, contains an application ID and session JTI, and is checked against `app_sessions` on protected requests. The cookie name is fixed to `webdev_app_session` for Preview compatibility. Secure embedded HTTPS uses `SameSite=None; Secure`; local HTTP uses `SameSite=Lax`.
 
 ## Design
 
@@ -45,3 +56,7 @@ Chosen: **Editorial developer studio**.
 - **Brand Voice:** direct, calm, and specific. Example lines: “Try one more move before we reveal it.” “Your error is useful evidence.”
 - **Wordmark & Logo:** preserve the official supplied Frame Studios logo exactly; CodeCompass uses a compact compass-line mark built with CSS as a product UI accent only, never as a replacement for the supplied brand asset.
 - **Signature Brand Color:** `#FF5A36`, used as a focused signal for progress, action, and mentor guidance.
+
+## Next stages
+
+The next implementation stage will improve AI-based practice evaluation, recommendation quality, and explicit learner feedback loops. Later work will add the portable OIDC adapter and complete production hardening with CSRF protection, rate limiting, security headers, structured logs, backup/export operations, and deployment rehearsals. AI quality and cost should be piloted on representative learner sessions before broad rollout.

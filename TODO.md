@@ -1,47 +1,40 @@
 # CodeCompass AI TODO
 
-## Deliver the adaptive application shell and navigation
-- Build the actual application experience, including navigation, workspace, dashboard, and functional interactions; do not deliver only a landing page.
-- Include Dashboard, AI Mentor, Practice, Learning History, Concepts, and Settings sections.
-- Every visible button must have a meaningful interaction or clearly indicate that its feature is not yet available.
+## Complete the existing application shell and visual system
+- [x] Build the actual application experience, including navigation, workspace, dashboard, and functional interactions.
+- [x] Include Dashboard, AI Mentor, Practice, Learning History, Concepts, and Settings sections.
+- [x] Preserve the supplied official Frame Studios logo and existing visual design.
+- [x] Keep the frontend in vanilla HTML5, CSS3, and ES6+ JavaScript.
 
-## Deliver the premium Frame Studios visual system
-- Reuse the supplied official Frame Studios logo asset without redesigning, recreating, distorting, or replacing it.
-- Use #FF5A36, #111111, #F6F4EF, #FFFFFF, and #555555 with warm ivory/white surfaces, near-black typography, orange actions, subtle borders, controlled shadows, rounded corners, professional spacing, and a dark code editor.
-- Avoid generic AI dashboard aesthetics, excessive gradients, unnecessary glassmorphism, and overwhelming visual effects.
+## Stage 1 — Database foundation
+- [x] Enable the managed MySQL capability for the project.
+- [x] Add a deterministic migration runner and migration status command.
+- [x] Apply the initial schema for users, profiles, skills, app sessions, learning sessions, messages, code snapshots, progress events, and AI-run metadata.
+- [x] Add database health reporting and parameterized query helpers.
+- [x] Add later functionality through additive migrations without editing applied migrations destructively.
 
-## Deliver the adaptive learner experience
-- During onboarding assess programming experience, languages, technologies being learned, and learning goals.
-- Infer skill levels from interactions and allow users to update them; do not assume the same proficiency across all languages/topics.
-- Adapt explanations for beginner, intermediate, and advanced learners.
+## Stage 2 — Authentication and account ownership
+- [x] Implement real Manus OAuth, callback state binding, identity exchange, profile creation, application sessions, logout revocation, and protected ownership-aware APIs.
+- [x] Wire sign-in state and authenticated profile/session actions into the existing UI without redesigning it.
+- [ ] Add the portable external OIDC adapter for non-Manus deployments.
+- [ ] Complete CSRF protection and rate limiting for all state-changing browser endpoints.
 
-## Deliver the AI Mentor workspace
-- Include code editor, language selection, editable code, AI conversation panel, code analysis, progressive hints, explanation mode, solution reveal, and clear distinction between suggestions and complete solutions.
-- Support code questions, error messages, contextual analysis, code reviews, independent attempts, and practice of similar problems.
-- Show a clear setup state instead of pretending mock responses are real AI when no provider is configured.
+## Stage 3 — Genuine AI mentor workflows
+- [x] Add a provider abstraction for the managed Manus LLM route and OpenAI-compatible deployments.
+- [x] Discover the live managed model catalog instead of relying on an undocumented hardcoded model.
+- [x] Add retryable provider calls, empty-output handling, JSON extraction, schema validation, and usage capture.
+- [x] Implement adaptive context from learner profile, skill evidence, progress events, and session history.
+- [x] Implement structured analysis, progressive hints, explanations, reviews, solution generation, and exercise generation workflows through one validated mentor contract.
+- [x] Persist learner messages, mentor messages, AI runs, progress events, and skill signals.
+- [ ] Pilot response quality/cost on representative learner sessions and tune prompts/model selection.
 
-## Deliver learning support sections
-- Dashboard: welcome, current activity, recent sessions, progress, recommended exercises, and quick workspace access.
-- Practice: realistic exercises, difficulty/topics, hints/feedback, and progress tracking.
-- Learning History: sessions, questions/explanations, saved snippets, completed exercises, and struggling topics.
-- Concepts: explanations, examples, practical exercises, and proficiency indicators.
-- Settings: profile, programming preferences, skill level, teaching preferences, theme, and AI provider status.
+## Stage 4 — Adaptive learning and persistence
+- [x] Persist dashboard metrics, history, concept progress, recommendations, and practice-card data through the database.
+- [x] Implement per-language and per-topic recommendation scoring from learner evidence and completed attempts.
+- [x] Add explicit practice-attempt start, hint, submit, complete, and abandon states with linked learning sessions.
+- [ ] Add richer AI-based evaluation feedback and scoring for completed practice attempts.
 
-## Deliver editable source and local setup
-- Use HTML5, vanilla CSS3, and vanilla ES6+ JavaScript only for the frontend.
-- Keep API keys server-side, keep AI integration provider-independent, and provide `.env.example` when configuration is required.
-- Provide complete editable source code, required assets, clean folder structure, and local run instructions.
-
-## Static-build hardening completed
-- [x] Apply strict same-origin checks to the existing state-changing AI request and reject disallowed browser origins.
-- [x] Add in-memory rate limiting with a stricter AI request budget and `Retry-After` responses.
-- [x] Add security headers without blocking the cross-site managed Preview iframe.
-- [x] Return generic production-safe provider errors while logging request IDs and non-sensitive provider diagnostics server-side.
-- [x] Support explicit `AI_MODEL` selection with optional provider model discovery and configuration-scoped discovery caching.
-- [x] Advance frontend progressive hints from level 1 through level 5 and reset the sequence when a session is cleared or saved.
-
-## Full-stack production work still outstanding in this checkout
-- [ ] Add real authentication and database-backed ownership before claiming protection for authenticated routes; this static checkout has no auth, database, or learner-proficiency modules.
-- [ ] Add demonstrated-vs-AI-inferred proficiency calculations once learner profiles, attempts, and progress tables exist.
-- [ ] Replace the single-process in-memory rate limiter with a shared store for multi-instance production deployment.
-- [ ] Add automated unit, API, browser, and security regression tests in CI.
+## Stage 5 — Production hardening and portability
+- [ ] Add production security headers, structured logs, CSRF tokens, rate limiting, and request timeouts across all mutating endpoints.
+- [ ] Add external database/OIDC deployment instructions and a portable production configuration.
+- [ ] Run the final production deployment rehearsal and document backup/export operations.
