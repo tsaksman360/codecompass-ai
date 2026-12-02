@@ -1,7 +1,9 @@
 const crypto = require('crypto');
+const net = require('net');
 const { normalizeOrigin, publicOriginFromRequest } = require('./config');
+const { MemoryRateLimitStore } = require('./rate-limit-store');
 
-const buckets = new Map();
+const rateLimitStore = new MemoryRateLimitStore();
 const MUTATING_METHODS = new Set(['POST', 'PATCH', 'PUT', 'DELETE']);
 
 function securityError(message, code = 'CSRF_ORIGIN_MISMATCH') {
@@ -43,9 +45,25 @@ function assertSameOrigin(req) {
   return requestOrigin;
 }
 
+function configuredTrustedProxyAddresses() {
+  return new Set(String(process.env.TRUSTED_PROXY_IPS || '').split(',').map(value => value.trim()).filter(value => net.isIP(value)));
+}
+
+function isTrustedProxy(req) {
+  if (String(process.env.TRUST_PROXY || '').toLowerCase() !== 'true') return false;
+  const remoteAddress = String(req.socket?.remoteAddress || '').replace(/^::ffff:/, '');
+  return configuredTrustedProxyAddresses().has(remoteAddress);
+}
+
+function clientAddress(req) {
+  const remoteAddress = String(req.socket?.remoteAddress || 'unknown');
+  if (!isTrustedProxy(req)) return remoteAddress;
+  const forwarded = String(req.headers['x-forwarded-for'] || '').split(',').map(value => value.trim()).filter(value => net.isIP(value));
+  return forwarded[0] || remoteAddress;
+}
+
 function clientIdentity(req) {
-  const forwarded = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
-  const address = forwarded || req.socket?.remoteAddress || 'unknown';
+  const address = clientAddress(req);
   const cookie = String(req.headers.cookie || '');
   const cookieFingerprint = cookie ? crypto.createHash('sha256').update(cookie).digest('hex').slice(0, 16) : 'anonymous';
   return `${address}:${cookieFingerprint}`;
@@ -71,13 +89,7 @@ function rateLimit(req, scope = 'mutation') {
   const config = rateLimitConfig(scope);
   const now = Date.now();
   const key = `${scope}:${clientIdentity(req)}`;
-  let bucket = buckets.get(key);
-  if (!bucket || bucket.resetAt <= now) bucket = { count: 0, resetAt: now + config.windowMs };
-  bucket.count += 1;
-  buckets.set(key, bucket);
-  if (buckets.size > 5000) {
-    for (const [candidate, item] of buckets) if (item.resetAt <= now) buckets.delete(candidate);
-  }
+  const bucket = rateLimitStore.increment(key, config.windowMs, now);
   const retryAfter = Math.max(1, Math.ceil((bucket.resetAt - now) / 1000));
   return {
     allowed: bucket.count <= config.max,
@@ -88,7 +100,16 @@ function rateLimit(req, scope = 'mutation') {
   };
 }
 
-function isMutatingMethod(method) { return MUTATING_METHODS.has(String(method || '').toUpperCase()); }
-function resetRateLimits() { buckets.clear(); }
+async function rateLimitWithStore(req, scope = 'mutation', store) {
+  if (!store || typeof store.increment !== 'function') throw new TypeError('A rate-limit store with increment(key, windowMs) is required.');
+  const config = rateLimitConfig(scope);
+  const now = Date.now();
+  const bucket = await store.increment(`${scope}:${clientIdentity(req)}`, config.windowMs);
+  const retryAfter = Math.max(1, Math.ceil((bucket.resetAt - now) / 1000));
+  return { allowed:bucket.count <= config.max, limit:config.max, remaining:Math.max(0, config.max - bucket.count), retryAfter, scope };
+}
 
-module.exports = { assertSameOrigin, isMutatingMethod, rateLimit, rateLimitConfig, resetRateLimits };
+function isMutatingMethod(method) { return MUTATING_METHODS.has(String(method || '').toUpperCase()); }
+function resetRateLimits() { rateLimitStore.clear(); }
+
+module.exports = { assertSameOrigin, clientAddress, clientIdentity, configuredTrustedProxyAddresses, isMutatingMethod, isTrustedProxy, rateLimit, rateLimitWithStore, rateLimitConfig, resetRateLimits };

@@ -152,7 +152,14 @@ async function handleApi(req, res, pathname, url) {
 const server = http.createServer(async (req, res) => {
   requestId(req); res.requestId = req.requestId;
   try {
-    const url = new URL(req.url || '/', publicOriginFromRequest(req)); const pathname = url.pathname;
+    let url;
+    try { url = new URL(req.url || '/', publicOriginFromRequest(req)); }
+    catch (error) {
+      const status = error.statusCode || 400;
+      if (String(req.url || '').startsWith('/api/')) return apiFailure(req, res, status, error.code || 'MALFORMED_URL', status === 503 ? 'Application origin configuration is required.' : 'The request URL is invalid.', error);
+      return send(res, status, 'text/plain; charset=utf-8', status === 503 ? 'Application origin configuration is required.' : 'Bad request');
+    }
+    const pathname = url.pathname;
     if (pathname.startsWith('/api/')) { const handled = await handleApi(req, res, pathname, url); if (handled !== null) return; return apiFailure(req, res, 404, 'API_ROUTE_NOT_FOUND', 'API route not found.'); }
     if (pathname === '/manus-routes.json') return send(res, 200, 'application/json; charset=utf-8', fs.readFileSync(path.join(ROOT, 'public', 'manus-routes.json')));
     let requestPath; try { requestPath = safePath(req.url); } catch (error) { return send(res, 400, 'text/plain; charset=utf-8', 'Bad request'); }

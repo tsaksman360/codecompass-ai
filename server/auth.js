@@ -17,17 +17,31 @@ function signJwt(payload) {
 function verifyJwt(token) {
   const [header, body, signature] = String(token || '').split('.');
   if (!header || !body || !signature || header.length > 2048 || body.length > 16384) throw new AuthError('Invalid session.');
+  if (!sessionSecret()) throw new AuthError('Invalid session.');
   const expected = base64url(crypto.createHmac('sha256', sessionSecret()).update(`${header}.${body}`).digest());
   const left = Buffer.from(signature); const right = Buffer.from(expected);
   if (left.length !== right.length || !crypto.timingSafeEqual(left, right)) throw new AuthError('Invalid session.');
-  const payload = JSON.parse(decodeBase64url(body));
+  let headerPayload; let payload;
+  try { headerPayload = JSON.parse(decodeBase64url(header)); payload = JSON.parse(decodeBase64url(body)); } catch { throw new AuthError('Invalid session.'); }
+  if (headerPayload?.alg !== 'HS256' || headerPayload?.typ !== 'JWT' || !payload || typeof payload !== 'object' || Array.isArray(payload)) throw new AuthError('Invalid session.');
   if (!payload.exp || Number(payload.exp) <= Math.floor(Date.now() / 1000)) throw new AuthError('Session expired.');
   if (process.env.MANUS_PROJECT_ID && payload.appId && payload.appId !== process.env.MANUS_PROJECT_ID) throw new AuthError('Session belongs to another application.');
   return payload;
 }
 function parseCookies(req) {
   const header = req.headers.cookie || '';
-  return Object.fromEntries(header.split(';').map(part => part.trim().split('=')) .filter(pair => pair.length === 2).map(([key, ...value]) => [key, decodeURIComponent(value.join('='))]));
+  const cookies = {};
+  for (const part of String(header).split(';')) {
+    const separator = part.indexOf('=');
+    if (separator <= 0) continue;
+    const rawKey = part.slice(0, separator).trim();
+    const rawValue = part.slice(separator + 1).trim();
+    try {
+      const key = decodeURIComponent(rawKey); const value = decodeURIComponent(rawValue);
+      if (key) cookies[key] = value;
+    } catch { /* Ignore malformed cookies and allow anonymous auth to continue safely. */ }
+  }
+  return cookies;
 }
 function cookieHeader(name, value, options = {}) {
   const parts = [`${name}=${encodeURIComponent(value)}`];
@@ -98,10 +112,13 @@ async function exchangeCode(code, redirectUri) {
 }
 async function finishOAuth(req, res, code, stateValue) {
   const stateCookie = parseCookies(req).cc_oauth_state;
-  if (!stateCookie || !stateValue || !safeEqual(stateCookie, stateValue)) throw new AuthError('OAuth state validation failed.');
-  const state = JSON.parse(decodeBase64url(stateValue));
-  const origin = new URL(state.redirectUri).origin;
-  if (!state.nonce || !state.redirectUri || !origin) throw new AuthError('Invalid OAuth state.');
+  if (!stateCookie || !stateValue || !code || !safeEqual(stateCookie, stateValue)) throw new AuthError('OAuth state validation failed.');
+  let state; let redirect;
+  try { state = JSON.parse(decodeBase64url(stateValue)); redirect = new URL(state.redirectUri); } catch { throw new AuthError('Invalid OAuth state.'); }
+  const origin = normalizeOrigin(redirect.origin);
+  const requestOrigin = normalizeOrigin(publicOriginFromRequest(req));
+  const configuredOrigin = process.env.APP_ORIGIN ? normalizeOrigin(process.env.APP_ORIGIN) : requestOrigin;
+  if (!state.nonce || !state.redirectUri || redirect.pathname !== '/api/auth/callback' || redirect.search || redirect.hash || (origin !== requestOrigin && origin !== configuredOrigin)) throw new AuthError('Invalid OAuth state.');
   const identity = await exchangeCode(code, state.redirectUri);
   const user = await upsertUser({ ...identity, provider: 'manus-oauth' });
   const jti = crypto.randomUUID();

@@ -37,6 +37,10 @@
 - [x] Replace sensitive client-facing error details with stable codes/messages and request IDs.
 - [x] Add structured server logs that redact prompts, code, questions, credentials, cookies, authorization values, provider response bodies, and query-bearing URLs.
 - [x] Add repeatable security/regression tests covering all current mutating API routes, headers, generic errors, rate-limit behavior, model configuration/cache isolation, logging redaction, and frontend hint persistence contracts.
-- [ ] Move rate-limit state to a shared Redis/store before horizontal scaling.
+- [x] Design an injectable Redis-compatible fixed-window rate-limit store with atomic `INCR`/`PEXPIRE` behavior while preserving the in-memory development limiter.
+- [x] Fail closed by default for forwarded client IP headers; only use `X-Forwarded-For` when `TRUST_PROXY=true` and the socket peer is listed in `TRUSTED_PROXY_IPS`.
+- [x] Require exact `APP_ORIGIN` when `EXTERNAL_DEPLOYMENT=true`, and document the proxy header overwrite/trust boundary.
+- [x] Make malformed cookies, JSON bodies, URLs, and oversized request bodies fail safely with consistent errors.
+- [ ] Enable and operate the shared Redis/store adapter before horizontal scaling; the current managed runtime remains single-instance/in-memory.
 - [ ] Run the final production deployment rehearsal and document backup/export operations.
 - [ ] Add independent deployment guidance for external database/OIDC credentials and operational monitoring. Independent deployments must also set an exact `APP_ORIGIN` and sanitize forwarded-origin headers at the proxy.
