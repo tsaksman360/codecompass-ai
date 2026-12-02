@@ -26,8 +26,8 @@
 - [x] Persist dashboard metrics, history, concept progress, recommendations, and practice-card data.
 - [x] Keep AI-inferred understanding separate from demonstrated ability through completed practice evidence.
 - [x] Update recommendations and concept APIs from demonstrated evidence when available, with explicit inferred fallback.
-- [x] Advance hint levels from 1 through 5 with a backend-enforced level-5 ceiling and persist practice hint counts; reset on clear/new attempt.
-- [x] Make completed practice attempts terminal so demonstrated evidence cannot be duplicated by reopening an attempt.
+- [x] Advance hint levels from 1 through 5 with a backend-enforced level-5 ceiling, persist practice hint counts across reloads and practice sessions, and reset on clear/new attempt.
+- [x] Make completed practice attempts terminal with an atomic completion transition so demonstrated evidence cannot be duplicated by reopening or racing an attempt.
 - [ ] Add richer AI-based evaluation feedback and scoring for completed practice attempts.
 
 ## Production hardening
@@ -36,6 +36,7 @@
 - [x] Add security headers and keep managed Preview embeddable by omitting blocking frame headers.
 - [x] Replace sensitive client-facing error details with stable codes/messages and request IDs.
 - [x] Add structured server logs that redact prompts, code, questions, credentials, cookies, authorization values, provider response bodies, and query-bearing URLs.
+- [x] Add repeatable security/regression tests covering all current mutating API routes, headers, generic errors, rate-limit behavior, model configuration/cache isolation, logging redaction, and frontend hint persistence contracts.
 - [ ] Move rate-limit state to a shared Redis/store before horizontal scaling.
 - [ ] Run the final production deployment rehearsal and document backup/export operations.
 - [ ] Add independent deployment guidance for external database/OIDC credentials and operational monitoring. Independent deployments must also set an exact `APP_ORIGIN` and sanitize forwarded-origin headers at the proxy.

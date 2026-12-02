@@ -14,10 +14,10 @@ loadDotEnv();
 function required(name) { const value = process.env[name]; if (!value) throw new Error(`${name} is not configured.`); return value; }
 function configured(name) { return Boolean(process.env[name]); }
 function publicOriginFromRequest(req) {
+  if (process.env.APP_ORIGIN) return process.env.APP_ORIGIN.replace(/\/$/, '');
   const forwardedProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim();
   const forwardedHost = String(req.headers['x-forwarded-host'] || '').split(',')[0].trim();
   if (forwardedProto && forwardedHost) return `${forwardedProto}://${forwardedHost}`;
-  if (process.env.APP_ORIGIN) return process.env.APP_ORIGIN.replace(/\/$/, '');
   const host = req.headers.host || `localhost:${process.env.PORT || 3000}`;
   return `${forwardedProto || 'http'}://${host}`;
 }

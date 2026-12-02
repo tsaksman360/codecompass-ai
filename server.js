@@ -121,7 +121,7 @@ async function handleMentor(req, res) {
 }
 async function handleLearningApi(req, res, pathname, url, user) {
   if (pathname === '/api/dashboard' && req.method === 'GET') return json(res, 200, await dashboardFor(user.id));
-  if (pathname === '/api/practice' && req.method === 'GET') return json(res, 200, { exercises:await practiceFor(user.id, { language:url.searchParams.get('language'), topic:url.searchParams.get('topic') }) });
+  if (pathname === '/api/practice' && req.method === 'GET') { const practice=await practiceFor(user.id, { language:url.searchParams.get('language'), topic:url.searchParams.get('topic') }); return json(res, 200, practice); }
   if (pathname === '/api/practice/attempts' && req.method === 'POST') return json(res, 201, { attempt:await startPracticeAttempt(user.id, await readJson(req, 64 * 1024)) });
   if (pathname.startsWith('/api/practice/attempts/') && req.method === 'PATCH') return json(res, 200, { attempt:await updatePracticeAttempt(user.id, pathname.split('/').pop(), await readJson(req, 256 * 1024)) });
   if (pathname === '/api/history' && req.method === 'GET') return json(res, 200, await historyFor(user.id));

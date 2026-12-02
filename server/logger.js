@@ -33,7 +33,7 @@ function safeError(error) {
     name: String(error?.name || 'Error').slice(0, 80),
     code: String(error?.code || '').slice(0, 120) || undefined,
     status: Number.isFinite(Number(error?.status)) ? Number(error.status) : undefined,
-    message: redactString(error?.message || 'Unknown error')
+    message: '[REDACTED]'
   };
 }
 

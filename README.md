@@ -12,6 +12,7 @@ cp .env.example .env
 npm install
 npm run migrate
 npm run db:status
+npm test
 npm start
 ```
 
@@ -45,9 +46,10 @@ The dashboard derives its learning pulse, streak, current thread, recent session
 - In-memory mutation and stricter AI rate limits return `429`, `Retry-After`, and rate-limit headers. These limits are per process and must move to a shared store such as Redis before horizontal scaling.
 - Responses include `X-Content-Type-Options`, strict referrer policy, permissions policy, a self-hosted CSP, and request IDs. No `X-Frame-Options` or restrictive `frame-ancestors` policy is sent, so managed Preview remains embeddable.
 - API failures use stable generic client messages and codes. Structured logs redact authorization values, cookies, API keys, prompts, questions, code, request bodies, response bodies, and query-bearing URLs.
-- The frontend advances hint requests from level 1 through level 5, caps further requests at level 5, and resets the counter on clear/new practice attempt; the backend applies the same ceiling and persisted practice attempts retain the hint count.
-- Completed practice attempts are terminal and cannot be reopened to duplicate demonstrated evidence.
-- Independent production deployments must set `APP_ORIGIN` to the exact browser origin and use a proxy that overwrites, rather than forwards client-supplied, `X-Forwarded-Host` and `X-Forwarded-Proto` headers; managed Preview supplies the trusted forwarding boundary.
+- The frontend advances hint requests from level 1 through level 5, caps further requests at level 5, and resets the counter on clear/new practice attempt; active practice attempts rehydrate their linked session, saved code, answer, and hint count after reload.
+- Completed practice attempts use an atomic terminal transition so concurrent completion requests cannot duplicate demonstrated evidence.
+- Independent production deployments must set `APP_ORIGIN` to the exact browser origin and use a proxy that overwrites, rather than forwards client-supplied, `X-Forwarded-Host` and `X-Forwarded-Proto` headers; configured `APP_ORIGIN` takes precedence in the application; managed Preview supplies the trusted forwarding boundary.
+- Run `npm test` for the repeatable audit suite covering every current mutating API route, headers, generic errors, rate limits, model configuration/cache isolation, logging redaction, and frontend persistence contracts.
 
 ## API endpoints
 
