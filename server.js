@@ -13,6 +13,7 @@ const { learnerContext } = require('./server/ai/context');
 const { WORKFLOWS, MESSAGE_TYPES, mentorMessages, contextPrompt, applyMentorPolicy } = require('./server/ai/mentor');
 const { practiceEvaluationMessages } = require('./server/ai/practice');
 const { dashboardFor, practiceFor, historyFor, conceptsFor, startPracticeAttempt, updatePracticeAttempt, savePracticeEvaluation, refreshDashboardMetrics } = require('./server/learning');
+const { CATEGORIES, listEntries, getEntry, updateEntry, deleteEntry, saveMentorMessage, enqueueCapture, startWorker } = require('./server/knowledge');
 
 loadDotEnv();
 const PORT = Number(process.env.PORT || 3000);
@@ -26,7 +27,7 @@ function apiFailure(req, res, status, code, message, error, headers = {}) {
 function publicStatus(error, fallback = 500) { return Number.isInteger(error?.statusCode) && error.statusCode >= 400 && error.statusCode < 500 ? error.statusCode : fallback; }
 
 async function profileFor(userId) {
-  const [rows] = await query('SELECT user_id, experience_level, learning_goal, teaching_style, solution_reveal_preference, plain_language_preference, celebrate_attempt_preference, theme, current_focus, adaptive_summary, created_at, updated_at FROM learner_profiles WHERE user_id=? LIMIT 1', [userId]);
+  const [rows] = await query('SELECT user_id, experience_level, learning_goal, teaching_style, solution_reveal_preference, plain_language_preference, celebrate_attempt_preference, knowledge_capture_enabled, theme, current_focus, adaptive_summary, created_at, updated_at FROM learner_profiles WHERE user_id=? LIMIT 1', [userId]);
   return rows[0] || null;
 }
 async function authStatus(req) {
@@ -40,7 +41,7 @@ async function handleProfile(req, res, user) {
   if (req.method === 'GET') return json(res, 200, { user, profile: await profileFor(user.id) });
   if (req.method !== 'PATCH') return json(res, 405, { error:'Method not allowed.', code:'METHOD_NOT_ALLOWED', request_id:req.requestId });
   const input = await readJson(req, 64 * 1024);
-  const allowed = { experience_level:['Beginner','Intermediate','Advanced'], learning_goal:String, teaching_style:String, solution_reveal_preference:Boolean, plain_language_preference:Boolean, celebrate_attempt_preference:Boolean, theme:['light','dark'], current_focus:String };
+  const allowed = { experience_level:['Beginner','Intermediate','Advanced'], learning_goal:String, teaching_style:String, solution_reveal_preference:Boolean, plain_language_preference:Boolean, celebrate_attempt_preference:Boolean, knowledge_capture_enabled:Boolean, theme:['light','dark'], current_focus:String };
   const updates = []; const values = [];
   for (const [key, rule] of Object.entries(allowed)) {
     if (!(key in input)) continue;
@@ -105,12 +106,13 @@ async function handleMentor(req, res) {
     const latency = Date.now() - started; const usage = result.usage || {};
     await execute('UPDATE ai_runs SET model=?, input_tokens=?, output_tokens=?, latency_ms=?, status=\'succeeded\' WHERE id=?', [result.model, usage.prompt_tokens || null, usage.completion_tokens || null, latency, aiRunId]);
     const mentorContent = JSON.stringify(result.data);
-    await execute('INSERT INTO session_messages (session_id, user_id, role, message_type, content, is_solution) VALUES (?, ?, \'mentor\', ?, ?, ?)', [sessionId, user.id, MESSAGE_TYPES[action], mentorContent, action === 'solution' || result.data.should_reveal_solution ? 1 : 0]);
+    const [mentorMessageRows] = await execute('INSERT INTO session_messages (session_id, user_id, role, message_type, content, is_solution) VALUES (?, ?, \'mentor\', ?, ?, ?)', [sessionId, user.id, MESSAGE_TYPES[action], mentorContent, action === 'solution' || result.data.should_reveal_solution ? 1 : 0]);
     await execute('INSERT INTO progress_events (user_id, event_type, subject_key, metadata_json) VALUES (?, ?, ?, ?)', [user.id, 'mentor_workflow_completed', input.language, JSON.stringify({ action, confidence:result.data.confidence, sessionId, aiRunId })]);
     await recordSkillSignals(user.id, result.data.learned_signals);
     if (result.data.learner_model_update) await execute('UPDATE learner_profiles SET adaptive_summary=?, updated_at=CURRENT_TIMESTAMP(3) WHERE user_id=?', [result.data.learner_model_update.slice(0, 4000), user.id]);
     await refreshDashboardMetrics(user.id);
-    return json(res, 200, { configured:true, provider:providerInfo.provider, model:result.model, model_source:result.modelSource, session_id:sessionId, action, mentor:result.data, usage:result.usage || null, request_id:req.requestId });
+    enqueueCapture(user.id, sessionId, mentorMessageRows.insertId, { question:input.question, code:input.code, language:input.language, mentor:result.data }).catch(error => logEvent('knowledge_capture_enqueue_failed', { requestId:req.requestId, userId:user.id, error:safeError(error) }));
+    return json(res, 200, { configured:true, provider:providerInfo.provider, model:result.model, model_source:result.modelSource, session_id:sessionId, mentor_message_id:mentorMessageRows.insertId, action, mentor:result.data, usage:result.usage || null, request_id:req.requestId });
   } catch (error) {
     if (aiRunId) await execute('UPDATE ai_runs SET latency_ms=?, status=\'failed\', error_code=? WHERE id=?', [Date.now() - started, String(error.code || 'AI_FAILURE').slice(0, 120), aiRunId]).catch(() => {});
     logEvent('ai_request_failed', { requestId:req.requestId, userId:user?.id, provider:providerInfo.provider, model:providerInfo.model, endpoint:sanitizeEndpoint(getProvider()?.baseUrl), error:safeError(error) });
@@ -145,6 +147,18 @@ async function handlePracticeEvaluation(req, res, user, attemptId) {
     return apiFailure(req, res, statusCode, error.code === 'PRACTICE_EVALUATION_INVALID' ? 'PRACTICE_EVALUATION_FAILED' : 'PRACTICE_EVALUATION_FAILED', 'The practice evaluation could not complete.', error, error.status === 429 ? { 'Retry-After':'30' } : {});
   }
 }
+async function handleKnowledge(req, res, pathname, url, user) {
+  const routeParts = pathname.split('/').filter(Boolean);
+  const id = routeParts[2] || null;
+  if (req.method === 'GET' && !id) return json(res, 200, { entries:await listEntries(user.id, { search:url.searchParams.get('search'), category:url.searchParams.get('category'), language:url.searchParams.get('language'), status:url.searchParams.get('status') }), categories:CATEGORIES });
+  if (req.method === 'GET' && id) { const entry=await getEntry(user.id,id); return entry ? json(res,200,{entry}) : apiFailure(req,res,404,'KNOWLEDGE_ENTRY_NOT_FOUND','Knowledge entry not found.'); }
+  if (req.method === 'POST' && routeParts[2] === 'from-mentor') {
+    const input=await readJson(req,64*1024); const saved=await saveMentorMessage(user.id, String(input.session_id||''), Number(input.mentor_message_id), input); return json(res, saved.duplicate === 'exact' ? 200 : 201, saved);
+  }
+  if (req.method === 'PATCH' && id) { const saved=await updateEntry(user.id,id,await readJson(req,64*1024)); return saved ? json(res,200,{entry:saved}) : apiFailure(req,res,404,'KNOWLEDGE_ENTRY_NOT_FOUND','Knowledge entry not found.'); }
+  if (req.method === 'DELETE' && id) return (await deleteEntry(user.id,id)) ? json(res,200,{deleted:true}) : apiFailure(req,res,404,'KNOWLEDGE_ENTRY_NOT_FOUND','Knowledge entry not found.');
+  return apiFailure(req,res,405,'METHOD_NOT_ALLOWED','Method not allowed.');
+}
 
 async function handleLearningApi(req, res, pathname, url, user) {
   if (pathname === '/api/dashboard' && req.method === 'GET') return json(res, 200, await dashboardFor(user.id));
@@ -171,6 +185,7 @@ async function handleApi(req, res, pathname, url) {
   if (pathname === '/api/auth/logout' && req.method === 'POST') { try { await logout(req, res); return json(res, 200, { authenticated:false, request_id:req.requestId }); } catch (error) { return apiFailure(req, res, 500, 'AUTH_LOGOUT_FAILED', 'Sign-out could not be completed.', error); } }
   if (pathname === '/api/me' && req.method === 'GET') { try { const user=await requireUser(req); return json(res, 200, { user, profile:await profileFor(user.id) }); } catch (error) { return apiFailure(req, res, 401, 'AUTH_REQUIRED', 'Sign-in is required.', error); } }
   if (pathname === '/api/profile') { try { return await handleProfile(req, res, await requireUser(req)); } catch (error) { return apiFailure(req, res, publicStatus(error), error.statusCode === 401 ? 'AUTH_REQUIRED' : error.code || 'PROFILE_FAILED', error.statusCode === 401 ? 'Sign-in is required.' : 'The profile request could not be completed.', error); } }
+  if (pathname === '/api/knowledge' || pathname.startsWith('/api/knowledge/')) { try { return await handleKnowledge(req, res, pathname, url, await requireUser(req)); } catch (error) { return apiFailure(req, res, publicStatus(error), error.code || 'KNOWLEDGE_API_FAILED', error.statusCode === 401 ? 'Sign-in is required.' : error.code === 'KNOWLEDGE_ENTRY_INVALID' ? 'The knowledge entry is incomplete.' : 'The knowledge request could not be completed.', error); } }
   if (pathname === '/api/sessions') { try { return await handleSessions(req, res, await requireUser(req)); } catch (error) { return apiFailure(req, res, publicStatus(error), error.statusCode === 401 ? 'AUTH_REQUIRED' : error.code || 'SESSIONS_FAILED', error.statusCode === 401 ? 'Sign-in is required.' : 'The session request could not be completed.', error); } }
   if (pathname === '/api/dashboard' || pathname === '/api/practice' || pathname === '/api/practice/attempts' || pathname.startsWith('/api/practice/attempts/') || pathname === '/api/history' || pathname === '/api/concepts') { try { const user=await requireUser(req); return await handleLearningApi(req, res, pathname, url, user); } catch (error) { return apiFailure(req, res, publicStatus(error), error.statusCode === 401 ? 'AUTH_REQUIRED' : error.code || 'LEARNING_API_FAILED', error.statusCode === 401 ? 'Sign-in is required.' : 'The learning request could not be completed.', error); } }
   if (pathname === '/api/ai/mentor' && req.method === 'POST') return handleMentor(req, res);
@@ -197,3 +212,4 @@ const server = http.createServer(async (req, res) => {
   } catch (error) { logEvent('request_failed', { requestId:req.requestId, path:String(req.url || '').split('?')[0], error:safeError(error) }); if (res.headersSent) return res.end(); return apiFailure(req, res, error.statusCode || 500, 'INTERNAL_SERVER_ERROR', 'The request could not be completed.', error); }
 });
 server.listen(PORT, '0.0.0.0', () => console.log(`CodeCompass AI listening on ${PORT}`));
+startWorker();

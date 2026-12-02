@@ -315,3 +315,69 @@ test('structured mentor schema rejects unsafe workflow and incomplete educationa
   assert.match(validateMentorOutput({ ...valid, evaluation: { correctness_score: 50, passed: true } }).join(';'), /evaluation is invalid/);
   assert.match(validateMentorOutput({ ...valid, evaluation: { correctness_score: 50, reasoning_score: 50, understanding_score: 50, overall_score: 50, passed: true, feedback: 'f', strengths: [], improvements: [], criteria_results: [{ criterion: 'c', met: 'yes', evidence: 'e' }], confidence: 0.5 } }).join(';'), /evaluation is invalid/);
 });
+
+
+test('Phase 1 knowledge notebook migration is additive and applied with safe ownership constraints', async () => {
+  const migration = fs.readFileSync(path.join(projectRoot, 'db/migrations/004_knowledge_notebook.sql'), 'utf8');
+  assert.match(migration, /ALTER TABLE learner_profiles[\s\S]*knowledge_capture_enabled BOOLEAN NOT NULL DEFAULT TRUE/);
+  assert.match(migration, /CREATE TABLE knowledge_entries/);
+  assert.match(migration, /source_context_json JSON/);
+  assert.match(migration, /ON DELETE SET NULL/);
+  assert.match(migration, /CREATE TABLE knowledge_capture_jobs/);
+  assert.doesNotMatch(migration, /DROP TABLE|DROP COLUMN|TRUNCATE/i);
+  const { query } = require('../server/db');
+  const [tables] = await query("SELECT table_name FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name IN ('knowledge_entries','knowledge_capture_jobs')");
+  assert.deepEqual(new Set(tables.map(row => row.table_name)), new Set(['knowledge_entries', 'knowledge_capture_jobs']));
+  const [columns] = await query("SELECT column_name, column_default, is_nullable FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='learner_profiles' AND column_name='knowledge_capture_enabled'");
+  assert.equal(columns.length, 1);
+  assert.equal(String(columns[0].column_default).toUpperCase(), '1');
+  assert.equal(columns[0].is_nullable, 'NO');
+});
+
+test('profile capture setting is explicitly allowlisted, boolean-validated, defaulted on, and user-scoped', () => {
+  const source = fs.readFileSync(path.join(projectRoot, 'server.js'), 'utf8');
+  assert.match(source, /knowledge_capture_enabled, theme/);
+  assert.match(source, /knowledge_capture_enabled:Boolean/);
+  assert.match(source, /rule === Boolean && typeof input\[key\] !== 'boolean'/);
+  assert.match(source, /WHERE user_id=\?/);
+  assert.doesNotMatch(source, /knowledge_capture_enabled:String/);
+  const migration = fs.readFileSync(path.join(projectRoot, 'db/migrations/004_knowledge_notebook.sql'), 'utf8');
+  assert.match(migration, /knowledge_capture_enabled BOOLEAN NOT NULL DEFAULT TRUE/);
+  assert.match(migration, /fk_knowledge_user FOREIGN KEY \(user_id\) REFERENCES users\(id\)/);
+});
+
+test('personal notebook service filters ordinary interactions and bounds source snapshots', () => {
+  const knowledge = require('../server/knowledge');
+  assert.equal(knowledge.meaningful({ question:'hello', mentor:{ summary:'A useful answer that is long enough', explanation:'This is a detailed explanation that would otherwise qualify.' } }), false);
+  assert.equal(knowledge.meaningful({ question:'Why does my promise stay pending in this function?', mentor:{ summary:'Promise state and future value timing', explanation:'A promise represents a future result and this explanation is long enough to qualify.' } }), true);
+  const snapshot=knowledge.buildSnapshot({ question:'q'.repeat(10000), code:'c'.repeat(50000), language:'JavaScript', mentor:{ headline:'h', summary:'s', explanation:'e', solution:'x' } });
+  assert.ok(snapshot.question.length <= 4000);
+  assert.ok(snapshot.code.length <= 30000);
+  assert.ok(snapshot.mentor_response.explanation.length <= 12000);
+});
+
+test('notebook duplicate handling and ownership isolation are user-scoped', async () => {
+  const { query } = require('../server/db');
+  const knowledge = require('../server/knowledge');
+  const [users] = await query('SELECT id FROM users ORDER BY id LIMIT 1');
+  if (!users[0]) return;
+  const userId=users[0].id;
+  const input={title:`Audit notebook ${Date.now()}`, category:'Programming Concepts', language:'JavaScript', question:'Why does this async value need await?', mentor:{headline:'Async value',summary:'Promises represent future values.',explanation:'A promise is an object representing a future result; await reads that result inside an async function.',next_step:'Predict the value before awaiting.'}};
+  const first=await knowledge.createEntry(userId,input);
+  const second=await knowledge.createEntry(userId,input);
+  assert.equal(second.duplicate,'exact');
+  assert.equal((await knowledge.getEntry(0,first.entry.id)), null);
+  const similar=await knowledge.createEntry(userId,{...input,mentor:{...input.mentor,explanation:'A different explanation: await pauses the async function until settlement, while the promise remains a separate object.'}});
+  assert.equal(similar.duplicate,'similar');
+  await knowledge.deleteEntry(userId,first.entry.id);
+  await knowledge.deleteEntry(userId,similar.entry.id);
+});
+
+test('notebook API contracts enforce source ownership and manual saving without a second AI call', () => {
+  const source=fs.readFileSync(path.join(projectRoot,'server/knowledge.js'),'utf8');
+  assert.match(source,/session_messages WHERE id=\? AND session_id=\? AND user_id=\?/);
+  assert.match(source,/knowledge_entries WHERE id=\? AND user_id=\?/);
+  assert.match(source,/saveMentorMessage/);
+  assert.doesNotMatch(source,/saveMentorMessage[\s\S]{0,1200}runMentor/);
+  assert.match(fs.readFileSync(path.join(projectRoot,'server.js'),'utf8'),/mentor_message_id/);
+});

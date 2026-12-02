@@ -30,6 +30,14 @@
 - [x] Make completed practice attempts terminal with an atomic completion transition so demonstrated evidence cannot be duplicated by reopening or racing an attempt.
 - [ ] Add richer AI-based evaluation feedback and scoring for completed practice attempts.
 
+## Personal knowledge notebook
+- [x] Add additive, user-owned notebook and durable extraction-job migrations with default-on capture.
+- [x] Capture meaningful mentor takeaways asynchronously without delaying the main mentor response.
+- [x] Add bounded source snapshots, ownership checks, exact/content-hash duplicate handling, and similar-entry preservation.
+- [x] Add authenticated list/search/filter/detail/manual-save/edit/delete/archive/recover APIs and vanilla UI controls.
+- [x] Preserve entries when source sessions/messages are deleted through snapshots and nullable source references.
+- [ ] Add notebook export/backup rehearsal and operate a multi-instance worker strategy before horizontal scaling.
+
 ## Production hardening
 - [x] Validate `Origin` or `Referer` for every state-changing API request, while retaining OAuth state validation separately.
 - [x] Add separate in-memory mutation and AI rate limits with `Retry-After` responses.

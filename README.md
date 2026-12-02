@@ -40,6 +40,12 @@ The adaptive mentor contract supports analysis, progressive hints, explanations,
 
 The dashboard derives its learning pulse, streak, current thread, recent sessions, and recommended next exercise from authenticated database records. The practice library is seeded as local database content and supports owned attempts with started, submitted, completed, and abandoned states, saved source code, answer text, hint counts, completion timestamps, and progress events. Completed attempts update demonstrated evidence only; mentor learned signals update inferred evidence only. Concept and recommendation APIs expose both tracks and use demonstrated evidence when it exists, falling back to inferred evidence for learners without attempts.
 
+### Personal knowledge notebook — complete for the current single-process runtime
+
+Additive migration `004_knowledge_notebook.sql` adds a default-on `knowledge_capture_enabled` profile setting, user-owned `knowledge_entries`, and a durable `knowledge_capture_jobs` queue. Meaningful mentor responses are prefiltered and queued after the synchronous mentor response has completed; a background worker performs structured extraction, records a separate `knowledge_extraction` AI run, retries transient failures, and never changes the mentor response if extraction fails. Manual saving reuses the persisted mentor message and does not make a second AI request.
+
+Notebook entries retain bounded question/mentor/code snapshots, are protected by user-scoped source lookups, support exact content-hash duplicate detection and similar canonical-key detection, and survive deletion of their source message/session because the snapshot is retained and source foreign keys are nullable. Authenticated notebook APIs support search/filtering, detail, edit, delete, archive, recovery, and manual save from a mentor response. The existing four-row legacy catalog and `GET /api/concepts` response remain compatible while the Concepts screen now renders the personal notebook.
+
 ## Security hardening — complete for the current single-instance runtime
 
 - Every state-changing `/api` request is required to carry a matching `Origin` or `Referer`; when both are present they must agree. OAuth callback state validation remains a separate control.
@@ -74,6 +80,11 @@ For an independent reverse-proxy deployment, set `EXTERNAL_DEPLOYMENT=true` and 
 - `PATCH /api/practice/attempts/:id` — same-origin, rate-limited persistence of source code, answer text, hint count, status, score, and completion.
 - `GET /api/history` — returns persisted learning sessions and practice attempts.
 - `GET /api/concepts` — returns the concept catalog joined with inferred and demonstrated learner progress.
+- `GET /api/knowledge?search=&category=&language=&status=` — lists the authenticated learner’s active or archived notebook entries.
+- `GET /api/knowledge/:id` — opens one owned notebook entry with its bounded source snapshot.
+- `POST /api/knowledge/from-mentor` — manually saves an existing owned mentor message without another AI request.
+- `PATCH /api/knowledge/:id` — edits an entry or changes its `active`/`archived` status for recovery.
+- `DELETE /api/knowledge/:id` — permanently deletes one owned notebook entry.
 
 ## Folder structure
 
@@ -94,12 +105,14 @@ codecompass/
 │   └── migrations/
 │       ├── 001_initial.sql
 │       ├── 002_learning_persistence.sql
-│       └── 003_skill_evidence_separation.sql
+│       ├── 003_skill_evidence_separation.sql
+│       └── 004_knowledge_notebook.sql
 ├── server/
 │   ├── auth.js
 │   ├── config.js
 │   ├── db.js
 │   ├── http.js
+│   ├── knowledge.js
 │   ├── learning.js
 │   ├── logger.js
 │   ├── security.js
@@ -116,4 +129,4 @@ codecompass/
 
 Complete for the current single-instance Manus runtime: vanilla frontend, local assets, database migrations, Manus OAuth, genuine AI workflows, adaptive persistence, strict origin validation, in-memory rate limiting, security headers, safe error envelopes, structured redacted logging, explicit model configuration, isolated catalog caching, progressive hint persistence, and separate inferred/demonstrated proficiency evidence.
 
-Still outstanding before a broad independent production rollout: external OIDC adapter, shared distributed rate limiting, representative AI quality/cost pilot, richer AI-based practice evaluation, backup/export rehearsal, and a final deployment rehearsal against the target provider/database. See `TODO.md` for the tracked list.
+Still outstanding before a broad independent production rollout: external OIDC adapter, shared distributed rate limiting, representative AI quality/cost pilot, richer AI-based practice evaluation, notebook export/backup rehearsal, and a final deployment rehearsal against the target provider/database. The current capture worker is durable across normal job retries but intentionally single-process; operate the shared queue/worker strategy before horizontal scaling. See `TODO.md` for the tracked list.
