@@ -246,3 +246,72 @@ test('external deployment mode fails closed without APP_ORIGIN and normalizes th
   if (oldExternal === undefined) delete process.env.EXTERNAL_DEPLOYMENT; else process.env.EXTERNAL_DEPLOYMENT = oldExternal;
   if (oldOrigin === undefined) delete process.env.APP_ORIGIN; else process.env.APP_ORIGIN = oldOrigin;
 });
+
+
+test('teaching bands require demonstrated evidence and distinguish levels', () => {
+  const { teachingBand } = require('../server/ai/mentor');
+  const base = { profile: { experience_level: 'Advanced' }, skills: [] };
+  assert.equal(teachingBand(base, 'JavaScript', 'arrays'), 'beginner');
+  assert.equal(teachingBand({ ...base, skills: [{ skill_key: 'javascript arrays', demonstrated_evidence_count: 1, demonstrated_proficiency_score: 55, inferred_proficiency_score: 90 }] }, 'JavaScript', 'arrays'), 'intermediate');
+  assert.equal(teachingBand({ ...base, skills: [{ skill_key: 'javascript arrays', demonstrated_evidence_count: 2, demonstrated_proficiency_score: 85, inferred_proficiency_score: 90 }] }, 'JavaScript', 'arrays'), 'advanced');
+  assert.equal(teachingBand({ ...base, skills: [{ skill_key: 'javascript arrays', inferred_proficiency_score: 80, inferred_evidence_count: 2 }] }, 'JavaScript', 'arrays'), 'intermediate');
+});
+
+test('compact context is bounded, deterministic, and valid JSON', () => {
+  const { compactContext, contextPrompt } = require('../server/ai/mentor');
+  const context = { profile: { experience_level: 'Beginner', adaptive_summary: 'x'.repeat(10000) }, skills: Array.from({ length: 30 }, (_, i) => ({ skill_type: 'language', skill_key: `skill-${i}`, inferred_proficiency_score: i })), recent_progress: Array.from({ length: 20 }, (_, i) => ({ event_type: 'event', subject_key: String(i), metadata_json: 'y'.repeat(2000) })), recent_messages: Array.from({ length: 20 }, (_, i) => ({ role: 'user', message_type: 'question', content: `message-${i}-${'z'.repeat(3000)}` })) };
+  const first = contextPrompt(context); const second = contextPrompt(context);
+  assert.equal(first, second);
+  assert.ok(first.length < 20000);
+  assert.doesNotThrow(() => JSON.parse(first));
+  assert.equal(compactContext(context).skills.length, 12);
+});
+
+test('mentor policies enforce progressive hints and hide solutions outside solution workflow', () => {
+  const { applyMentorPolicy } = require('../server/ai/mentor');
+  const output = { solution: 'full answer', should_reveal_solution: true, hints: [{ level: 1, text: 'inspect', rationale: 'predict' }, { level: 2, text: 'check index', rationale: 'narrow' }, { level: 3, text: 'use a guard', rationale: 'specific' }], exercise: { title: 'x' }, evaluation: { overall_score: 50 } };
+  assert.equal(applyMentorPolicy(output, 'analysis', 3).solution, null);
+  assert.equal(applyMentorPolicy(output, 'hint', 1).hints.length, 1);
+  assert.equal(applyMentorPolicy(output, 'hint', 2).hints[0].level, 2);
+  assert.equal(applyMentorPolicy(output, 'solution', 5).solution, 'full answer');
+});
+
+test('practice evaluation normalization ignores client score semantics and requires structured scores', () => {
+  const { normalizeEvaluation } = require('../server/ai/practice');
+  const normalized = normalizeEvaluation({ correctness_score: 88.4, reasoning_score: 70, understanding_score: 65, overall_score: 74.5, passed: true, feedback: 'Good work', strengths: ['clear'], improvements: ['edge case'], criteria_results: [{ criterion: 'handles empty input', met: true, evidence: 'guard present' }], confidence: 0.8, score: 10000 });
+  assert.equal(normalized.overall_score, 74.5);
+  assert.equal(normalized.score, undefined);
+  assert.equal(normalized.criteria_results.length, 1);
+  assert.equal(normalizeEvaluation({ overall_score: 40 }), null);
+});
+
+test('mentor prompts cover five languages and all educational workflows without invented execution claims', () => {
+  const { mentorMessages } = require('../server/ai/mentor');
+  for (const language of ['JavaScript', 'Python', 'C', 'C++', 'Java']) {
+    for (const action of ['analysis', 'hint', 'explanation', 'review', 'solution', 'exercise']) {
+      const prompt = mentorMessages({ action, language, question: 'Why does this fail?', code: 'return value;', hint_level: 2 }, { profile: {}, skills: [], recent_progress: [], recent_messages: [] }, action).map(item => item.content).join('\n');
+      assert.match(prompt, new RegExp(language.replace('+', '\\+')));
+      assert.match(prompt, /Never claim code executed|Do not claim code executed/);
+      assert.match(prompt, /success criteria/);
+    }
+  }
+});
+
+test('completion path is server-evaluation gated in source', () => {
+  const learning = fs.readFileSync(path.join(projectRoot, 'server/learning.js'), 'utf8');
+  assert.match(learning, /source === 'server-ai'/);
+  assert.match(learning, /PRACTICE_EVALUATION_REQUIRED/);
+  assert.match(learning, /recordDemonstratedEvidence\(userId, rows\[0\], score\)/);
+  assert.match(learning, /if \(score == null\) return/);
+});
+
+test('structured mentor schema rejects unsafe workflow and incomplete educational payloads', () => {
+  const { validateMentorOutput } = require('../server/ai/schemas');
+  const valid = { kind: 'analysis', headline: 'h', summary: 's', diagnosis: 'd', next_step: 'n', hints: [{ level: 1, text: 'inspect', rationale: 'predict' }], explanation: 'e', review_points: [], solution: null, exercise: null, evaluation: null, confidence: 0.5, should_reveal_solution: false, learned_signals: [], learner_model_update: '' };
+  assert.match(validateMentorOutput({ ...valid, kind: 'not-a-workflow' }).join(';'), /kind is invalid/);
+  assert.match(validateMentorOutput({ ...valid, hints: [{ level: 2, text: 'x', rationale: 'y' }, { level: 2, text: 'z', rationale: 'q' }] }).join(';'), /strictly increasing/);
+  assert.match(validateMentorOutput({ ...valid, confidence: 2 }).join(';'), /confidence/);
+  assert.match(validateMentorOutput({ ...valid, exercise: { title: 't', prompt: 'p', starter_code: '', success_criteria: ['one', 'two'] } }).join(';'), /at least three/);
+  assert.match(validateMentorOutput({ ...valid, evaluation: { correctness_score: 50, passed: true } }).join(';'), /evaluation is invalid/);
+  assert.match(validateMentorOutput({ ...valid, evaluation: { correctness_score: 50, reasoning_score: 50, understanding_score: 50, overall_score: 50, passed: true, feedback: 'f', strengths: [], improvements: [], criteria_results: [{ criterion: 'c', met: 'yes', evidence: 'e' }], confidence: 0.5 } }).join(';'), /evaluation is invalid/);
+});

@@ -9,15 +9,15 @@ const { send, json, redirect, readJson, safePath, requestId } = require('./serve
 const { assertSameOrigin, isMutatingMethod, rateLimit } = require('./server/security');
 const { logEvent, safeError, sanitizeEndpoint } = require('./server/logger');
 const { providerStatus, getProvider, runMentor } = require('./server/ai/provider');
-const { learnerContext, contextPrompt } = require('./server/ai/context');
-const { dashboardFor, practiceFor, historyFor, conceptsFor, startPracticeAttempt, updatePracticeAttempt, refreshDashboardMetrics } = require('./server/learning');
+const { learnerContext } = require('./server/ai/context');
+const { WORKFLOWS, MESSAGE_TYPES, mentorMessages, contextPrompt, applyMentorPolicy } = require('./server/ai/mentor');
+const { practiceEvaluationMessages } = require('./server/ai/practice');
+const { dashboardFor, practiceFor, historyFor, conceptsFor, startPracticeAttempt, updatePracticeAttempt, savePracticeEvaluation, refreshDashboardMetrics } = require('./server/learning');
 
 loadDotEnv();
 const PORT = Number(process.env.PORT || 3000);
 const ROOT = __dirname;
 const MIME = { '.html':'text/html; charset=utf-8', '.css':'text/css; charset=utf-8', '.js':'text/javascript; charset=utf-8', '.json':'application/json; charset=utf-8', '.png':'image/png', '.jpg':'image/jpeg', '.svg':'image/svg+xml', '.ttf':'font/ttf', '.txt':'text/plain; charset=utf-8' };
-const WORKFLOWS = new Set(['analysis','hint','explanation','solution','review','exercise']);
-const MESSAGE_TYPES = { analysis:'observation', hint:'hint', explanation:'explanation', solution:'solution', review:'review', exercise:'observation' };
 
 function apiFailure(req, res, status, code, message, error, headers = {}) {
   if (error) logEvent('api_request_failed', { requestId:req.requestId, path:String(req.url || '').split('?')[0], status, code, error:safeError(error) });
@@ -73,17 +73,16 @@ async function ensureMentorSession(user, input) {
   await execute('INSERT INTO learning_sessions (id, user_id, session_type, title, language, topic) VALUES (?, ?, \'mentor\', ?, ?, ?)', [id, user.id, String(input.title || 'Adaptive mentor session').slice(0, 255), String(input.language || 'JavaScript').slice(0, 80), String(input.topic || input.language || 'programming').slice(0, 120)]);
   return id;
 }
-function mentorMessages(input, context, action) {
-  const outputContract = `Return exactly one JSON object with these required keys: kind, headline, summary, diagnosis, next_step, hints, explanation, review_points, solution, exercise, confidence, should_reveal_solution, learned_signals, learner_model_update. kind must be ${action}. hints is an array of {level:number,text:string,rationale:string}. solution is a string or null. exercise is null or {title,prompt,starter_code,success_criteria}. learned_signals is an array of {skill_key,skill_type,evidence,direction,confidence}. Do not use Markdown fences or add commentary outside JSON.`;
-  const system = `You are CodeCompass, an adaptive programming mentor. Your job is to improve the learner's reasoning, not merely output code. Be precise, encouraging, and honest. Start from the learner's current evidence and profile. Use one smallest next step, then progressively deepen. Never invent runtime results. For solution workflow, explain the reasoning and reveal a solution only when requested. ${outputContract}`;
-  const user = `Learner context:\n${contextPrompt(context)}\n\nCurrent request:\n${JSON.stringify({ action, level:input.level, language:input.language, question:input.question, code:input.code, requestedHintLevel:input.hint_level }, null, 2).slice(0, 30000)}\n\nAdaptation rules: honor solution_reveal_preference, plain_language_preference, and teaching_style; distinguish a syntax error from a conceptual gap; attach skill signals only when the evidence supports them.`;
-  return [{ role:'system', content:system }, { role:'user', content:user }];
-}
 async function recordSkillSignals(userId, signals) {
   for (const signal of signals || []) {
+    const skillKey = signal.skill_key.slice(0, 120);
+    const evidence = signal.evidence.slice(0, 1000);
+    const [duplicates] = await query("SELECT id FROM progress_events WHERE user_id=? AND event_type='mentor_skill_signal' AND subject_key=? AND JSON_UNQUOTE(JSON_EXTRACT(metadata_json, '$.evidence'))=? AND created_at >= DATE_SUB(CURRENT_TIMESTAMP(3), INTERVAL 24 HOUR) LIMIT 1", [userId, skillKey, evidence]);
+    if (duplicates[0]) continue;
     const scoreDelta = signal.direction === 'strengthen' ? Math.min(8, 2 + Number(signal.confidence || 0) * 4) : signal.direction === 'weaken' ? -Math.min(3, 1 + Number(signal.confidence || 0) * 2) : 0;
     const confidence = Math.max(0, Math.min(1, Number(signal.confidence || 0)));
-    await execute(`INSERT INTO learner_skills (user_id, skill_type, skill_key, proficiency_score, confidence_score, evidence_count, inferred_proficiency_score, inferred_confidence_score, inferred_evidence_count, demonstrated_proficiency_score, demonstrated_confidence_score, demonstrated_evidence_count) VALUES (?, ?, ?, 0, 0, 0, ?, ?, 1, 0, 0, 0) ON DUPLICATE KEY UPDATE inferred_proficiency_score=LEAST(100, GREATEST(0, inferred_proficiency_score + ?)), inferred_confidence_score=GREATEST(inferred_confidence_score, ?), inferred_evidence_count=inferred_evidence_count+1, last_evaluated_at=CURRENT_TIMESTAMP(3)`, [userId, signal.skill_type, signal.skill_key.slice(0, 120), Math.max(0, scoreDelta), confidence, scoreDelta, confidence]);
+    await execute(`INSERT INTO learner_skills (user_id, skill_type, skill_key, proficiency_score, confidence_score, evidence_count, inferred_proficiency_score, inferred_confidence_score, inferred_evidence_count, demonstrated_proficiency_score, demonstrated_confidence_score, demonstrated_evidence_count) VALUES (?, ?, ?, 0, 0, 0, ?, ?, 1, 0, 0, 0) ON DUPLICATE KEY UPDATE inferred_proficiency_score=LEAST(100, GREATEST(0, inferred_proficiency_score + ?)), inferred_confidence_score=GREATEST(inferred_confidence_score, ?), inferred_evidence_count=inferred_evidence_count+1, last_evaluated_at=CURRENT_TIMESTAMP(3)`, [userId, signal.skill_type, skillKey, Math.max(0, scoreDelta), confidence, scoreDelta, confidence]);
+    await execute("INSERT INTO progress_events (user_id, event_type, subject_key, metadata_json) VALUES (?, 'mentor_skill_signal', ?, ?)", [userId, skillKey, JSON.stringify({ evidence, direction:signal.direction, confidence })]);
   }
 }
 async function handleMentor(req, res) {
@@ -101,8 +100,8 @@ async function handleMentor(req, res) {
     if (input.code) await execute('INSERT INTO code_snapshots (session_id, user_id, language, filename, source_code) VALUES (?, ?, ?, ?, ?)', [sessionId, user.id, input.language, input.filename ? String(input.filename).slice(0, 255) : null, input.code]);
     const [runRows] = await execute('INSERT INTO ai_runs (user_id, session_id, provider, model, workflow_type, status) VALUES (?, ?, ?, ?, ?, \'started\')', [user.id, sessionId, providerInfo.provider, providerInfo.model, action]); aiRunId = runRows.insertId;
     const result = await runMentor(mentorMessages(input, context, action));
+    result.data = applyMentorPolicy(result.data, action, input.hint_level);
     if (action === 'solution' && result.data.solution) result.data.should_reveal_solution = true;
-    if (action !== 'solution') { result.data.solution = null; result.data.should_reveal_solution = false; }
     const latency = Date.now() - started; const usage = result.usage || {};
     await execute('UPDATE ai_runs SET model=?, input_tokens=?, output_tokens=?, latency_ms=?, status=\'succeeded\' WHERE id=?', [result.model, usage.prompt_tokens || null, usage.completion_tokens || null, latency, aiRunId]);
     const mentorContent = JSON.stringify(result.data);
@@ -119,10 +118,39 @@ async function handleMentor(req, res) {
     return apiFailure(req, res, statusCode, error.code === 'AI_MODEL_NOT_CONFIGURED' ? 'AI_MODEL_NOT_CONFIGURED' : 'AI_WORKFLOW_FAILED', 'The mentor workflow could not complete.', error, error.status === 429 ? { 'Retry-After':'30' } : {});
   }
 }
+async function handlePracticeEvaluation(req, res, user, attemptId) {
+  const providerInfo = providerStatus();
+  if (!providerInfo.configured) return apiFailure(req, res, 503, 'AI_PROVIDER_NOT_CONFIGURED', 'The live mentor provider is not configured.');
+  const started = Date.now(); let aiRunId = null;
+  try {
+    const input = await readJson(req, 256 * 1024);
+    const [rows] = await query(`SELECT a.id, a.exercise_id, a.session_id, a.status, e.title, e.language, e.topic, e.prompt, e.success_criteria_json FROM practice_attempts a JOIN practice_exercises e ON e.id=a.exercise_id WHERE a.id=? AND a.user_id=? LIMIT 1`, [attemptId, user.id]);
+    if (!rows[0]) return apiFailure(req, res, 404, 'PRACTICE_ATTEMPT_NOT_FOUND', 'Practice attempt not found.');
+    if (rows[0].status === 'completed') return apiFailure(req, res, 409, 'PRACTICE_ATTEMPT_FINALIZED', 'Completed practice attempts are read-only.');
+    const context = await learnerContext(user.id, rows[0].session_id);
+    const exercise = { ...rows[0], success_criteria: (() => { try { return JSON.parse(rows[0].success_criteria_json || '[]'); } catch { return []; } })() };
+    const submission = { source_code: typeof input.source_code === 'string' ? input.source_code : '', answer_text: typeof input.answer_text === 'string' ? input.answer_text : '' };
+    const [runRows] = await execute('INSERT INTO ai_runs (user_id, session_id, provider, model, workflow_type, status) VALUES (?, ?, ?, ?, \'practice_evaluation\', \'started\')', [user.id, rows[0].session_id, providerInfo.provider, providerInfo.model]); aiRunId = runRows.insertId;
+    const result = await runMentor(practiceEvaluationMessages(exercise, submission, contextPrompt(context)));
+    const evaluation = result.data.evaluation;
+    if (!evaluation) { const error = new Error('The practice evaluation was incomplete.'); error.code = 'PRACTICE_EVALUATION_INVALID'; throw error; }
+    const saved = await savePracticeEvaluation(user.id, attemptId, submission, evaluation);
+    const latency = Date.now() - started; const usage = result.usage || {};
+    await execute('UPDATE ai_runs SET model=?, input_tokens=?, output_tokens=?, latency_ms=?, status=\'succeeded\' WHERE id=?', [result.model, usage.prompt_tokens || null, usage.completion_tokens || null, latency, aiRunId]);
+    return json(res, 200, { evaluation: saved, provider: providerInfo.provider, model: result.model, model_source: result.modelSource, usage: result.usage || null, latency_ms: latency, request_id:req.requestId });
+  } catch (error) {
+    if (aiRunId) await execute('UPDATE ai_runs SET latency_ms=?, status=\'failed\', error_code=? WHERE id=?', [Date.now() - started, String(error.code || 'AI_FAILURE').slice(0, 120), aiRunId]).catch(() => {});
+    logEvent('practice_evaluation_failed', { requestId:req.requestId, userId:user.id, provider:providerInfo.provider, model:providerInfo.model, endpoint:sanitizeEndpoint(getProvider()?.baseUrl), error:safeError(error) });
+    const statusCode = error.code === 'AI_PROVIDER_NOT_CONFIGURED' || error.code === 'AI_MODEL_NOT_CONFIGURED' ? 503 : error.statusCode || error.status === 429 ? error.status || error.statusCode : 502;
+    return apiFailure(req, res, statusCode, error.code === 'PRACTICE_EVALUATION_INVALID' ? 'PRACTICE_EVALUATION_FAILED' : 'PRACTICE_EVALUATION_FAILED', 'The practice evaluation could not complete.', error, error.status === 429 ? { 'Retry-After':'30' } : {});
+  }
+}
+
 async function handleLearningApi(req, res, pathname, url, user) {
   if (pathname === '/api/dashboard' && req.method === 'GET') return json(res, 200, await dashboardFor(user.id));
   if (pathname === '/api/practice' && req.method === 'GET') { const practice=await practiceFor(user.id, { language:url.searchParams.get('language'), topic:url.searchParams.get('topic') }); return json(res, 200, practice); }
   if (pathname === '/api/practice/attempts' && req.method === 'POST') return json(res, 201, { attempt:await startPracticeAttempt(user.id, await readJson(req, 64 * 1024)) });
+  if (pathname.startsWith('/api/practice/attempts/') && pathname.endsWith('/evaluate') && req.method === 'POST') return handlePracticeEvaluation(req, res, user, pathname.split('/').slice(-2, -1)[0]);
   if (pathname.startsWith('/api/practice/attempts/') && req.method === 'PATCH') return json(res, 200, { attempt:await updatePracticeAttempt(user.id, pathname.split('/').pop(), await readJson(req, 256 * 1024)) });
   if (pathname === '/api/history' && req.method === 'GET') return json(res, 200, await historyFor(user.id));
   if (pathname === '/api/concepts' && req.method === 'GET') return json(res, 200, { concepts:await conceptsFor(user.id) });

@@ -1,5 +1,6 @@
 const crypto = require('crypto');
 const { query, execute } = require('./db');
+const { normalizeEvaluation } = require('./ai/practice');
 
 function parseJson(value, fallback = []) { if (!value) return fallback; if (typeof value === 'object') return value; try { return JSON.parse(value); } catch { return fallback; } }
 function todayKey(date = new Date()) { return date.toISOString().slice(0, 10); }
@@ -110,15 +111,30 @@ async function startPracticeAttempt(userId, input) {
 }
 
 async function recordDemonstratedEvidence(userId, exercise, score) {
-  const confidence = score == null ? 0.35 : 0.85;
-  const proficiency = score == null ? 60 : clamp(score, 0, 100);
+  if (score == null) return;
+  const confidence = 0.85;
+  const proficiency = clamp(score, 0, 100);
   for (const [type, key] of [['language', exercise.language], ['topic', exercise.topic]]) {
     await execute(`INSERT INTO learner_skills (user_id, skill_type, skill_key, proficiency_score, confidence_score, evidence_count, inferred_proficiency_score, inferred_confidence_score, inferred_evidence_count, demonstrated_proficiency_score, demonstrated_confidence_score, demonstrated_evidence_count) VALUES (?, ?, ?, 0, 0, 0, 0, 0, 0, ?, ?, 1) ON DUPLICATE KEY UPDATE demonstrated_proficiency_score=ROUND((demonstrated_proficiency_score * demonstrated_evidence_count + VALUES(demonstrated_proficiency_score)) / (demonstrated_evidence_count + 1), 2), demonstrated_confidence_score=GREATEST(demonstrated_confidence_score, VALUES(demonstrated_confidence_score)), demonstrated_evidence_count=demonstrated_evidence_count + 1`, [userId, type, skillKey(key), proficiency, confidence]);
   }
 }
 
+async function savePracticeEvaluation(userId, attemptId, input, evaluation) {
+  const normalized = normalizeEvaluation(evaluation);
+  if (!normalized) { const error = new Error('Practice evaluation is invalid.'); error.statusCode = 502; error.code = 'PRACTICE_EVALUATION_INVALID'; throw error; }
+  const [rows] = await query('SELECT a.id, a.exercise_id, a.session_id, a.status, e.topic FROM practice_attempts a JOIN practice_exercises e ON e.id=a.exercise_id WHERE a.id=? AND a.user_id=? LIMIT 1', [attemptId, userId]);
+  if (!rows[0]) { const error = new Error('Practice attempt not found.'); error.statusCode = 404; error.code = 'PRACTICE_ATTEMPT_NOT_FOUND'; throw error; }
+  if (rows[0].status === 'completed') { const error = new Error('Completed practice attempts are read-only.'); error.statusCode = 409; error.code = 'PRACTICE_ATTEMPT_FINALIZED'; throw error; }
+  const sourceCode = typeof input.source_code === 'string' ? input.source_code.slice(0, 200000) : null;
+  const answerText = typeof input.answer_text === 'string' ? input.answer_text.slice(0, 10000) : null;
+  const feedback = JSON.stringify({ ...normalized, source: 'server-ai', evaluated_at: new Date().toISOString() });
+  await execute(`UPDATE practice_attempts SET status='submitted', source_code=COALESCE(?, source_code), answer_text=COALESCE(?, answer_text), feedback_json=?, score=?, submitted_at=COALESCE(submitted_at,CURRENT_TIMESTAMP(3)), updated_at=CURRENT_TIMESTAMP(3) WHERE id=? AND user_id=? AND status <> 'completed'`, [sourceCode, answerText, feedback, normalized.overall_score, attemptId, userId]);
+  await execute('INSERT INTO progress_events (user_id, event_type, subject_key, metadata_json) VALUES (?, \'practice_evaluated\', ?, ?)', [userId, rows[0].topic, JSON.stringify({ attemptId, exerciseId: rows[0].exercise_id, passed: normalized.passed, overallScore: normalized.overall_score })]);
+  return { ...normalized, status: 'submitted', attempt_id: attemptId };
+}
+
 async function updatePracticeAttempt(userId, attemptId, input) {
-  const [rows] = await query('SELECT a.id, a.exercise_id, a.session_id, a.status, e.topic, e.language, e.title FROM practice_attempts a JOIN practice_exercises e ON e.id=a.exercise_id WHERE a.id=? AND a.user_id=? LIMIT 1', [attemptId,userId]);
+  const [rows] = await query('SELECT a.id, a.exercise_id, a.session_id, a.status, a.feedback_json, e.topic, e.language, e.title FROM practice_attempts a JOIN practice_exercises e ON e.id=a.exercise_id WHERE a.id=? AND a.user_id=? LIMIT 1', [attemptId,userId]);
   if (!rows[0]) { const error=new Error('Practice attempt not found.'); error.statusCode=404; error.code='PRACTICE_ATTEMPT_NOT_FOUND'; throw error; }
   const previousStatus = rows[0].status;
   const status=['started','submitted','completed','abandoned'].includes(input.status) ? input.status : 'submitted';
@@ -126,7 +142,10 @@ async function updatePracticeAttempt(userId, attemptId, input) {
   const sourceCode=typeof input.source_code==='string' ? input.source_code.slice(0,200000) : null;
   const answerText=typeof input.answer_text==='string' ? input.answer_text.slice(0,10000) : null;
   const hintsUsed=Math.max(0, Math.min(99, Number(input.hints_used || 0)));
-  const score=input.score == null ? null : clamp(input.score, 0, 100);
+  const storedEvaluation = parseJson(rows[0].feedback_json, null);
+  const verifiedScore = storedEvaluation && storedEvaluation.source === 'server-ai' && storedEvaluation.passed === true ? clamp(storedEvaluation.overall_score, 0, 100) : null;
+  if (status === 'completed' && verifiedScore == null) { const error = new Error('Evaluate the practice attempt before completing it.'); error.statusCode = 422; error.code = 'PRACTICE_EVALUATION_REQUIRED'; throw error; }
+  const score = status === 'completed' ? verifiedScore : null;
   const [updateResult] = await execute(`UPDATE practice_attempts SET status=?, source_code=COALESCE(?, source_code), answer_text=COALESCE(?, answer_text), score=?, hints_used=?, submitted_at=IF(? IN ('submitted','completed'), COALESCE(submitted_at,CURRENT_TIMESTAMP(3)), submitted_at), completed_at=IF(?='completed', COALESCE(completed_at,CURRENT_TIMESTAMP(3)), completed_at), updated_at=CURRENT_TIMESTAMP(3) WHERE id=? AND user_id=? AND (? <> 'completed' OR status <> 'completed')`, [status,sourceCode,answerText,score,hintsUsed,status,status,attemptId,userId,status]);
   if (status === 'completed' && Number(updateResult?.affectedRows || 0) !== 1) { const error=new Error('Completed practice attempts are read-only.'); error.statusCode=409; error.code='PRACTICE_ATTEMPT_FINALIZED'; throw error; }
   if (sourceCode) await execute('INSERT INTO code_snapshots (session_id, user_id, language, filename, source_code) SELECT session_id, user_id, e.language, e.title, ? FROM practice_attempts a JOIN practice_exercises e ON e.id=a.exercise_id WHERE a.id=?', [sourceCode,attemptId]);
@@ -141,4 +160,4 @@ async function updatePracticeAttempt(userId, attemptId, input) {
   return updated[0];
 }
 
-module.exports = { dashboardFor, practiceFor, historyFor, conceptsFor, startPracticeAttempt, updatePracticeAttempt, refreshDashboardMetrics, recordDemonstratedEvidence };
+module.exports = { dashboardFor, practiceFor, historyFor, conceptsFor, startPracticeAttempt, updatePracticeAttempt, savePracticeEvaluation, refreshDashboardMetrics, recordDemonstratedEvidence };
