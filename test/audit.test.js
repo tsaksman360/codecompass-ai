@@ -192,6 +192,56 @@ test('live HTTP regression: security headers, CSRF rejection, generic errors, an
   }
 });
 
+test('failed mentor retries preserve the session and do not duplicate the learner payload', async () => {
+  const { execute, query } = require('../server/db');
+  const { upsertUser, signJwt, cookieHeader } = require('../server/auth');
+  const providerMock = http.createServer((req, res) => {
+    if (req.url === '/v1/chat/completions') {
+      res.writeHead(200, { 'Content-Type':'application/json' });
+      return res.end(JSON.stringify({ choices:[{ message:{ content:'{"kind":"analysis"}' } }] }));
+    }
+    res.writeHead(404); res.end();
+  });
+  await new Promise(resolve => providerMock.listen(0, '127.0.0.1', resolve));
+  const appPort = await getFreePort();
+  const child = spawn(process.execPath, ['server.js'], {
+    cwd: projectRoot,
+    env: { ...process.env, PORT:String(appPort), APP_ORIGIN:`http://127.0.0.1:${appPort}`, AI_PROVIDER:'openai-compatible', AI_BASE_URL:`http://127.0.0.1:${providerMock.address().port}/v1`, AI_API_KEY:'test-key', AI_MODEL:'test-model', AI_MODEL_DISCOVERY:'false' },
+    stdio: ['ignore', 'pipe', 'pipe']
+  });
+  let user;
+  try {
+    await waitForServer(`http://127.0.0.1:${appPort}/api/health`, child);
+    user = await upsertUser({ openId:`retry-audit-${Date.now()}-${Math.random()}`, provider:'retry-audit', name:'Retry Audit Learner' });
+    const jti = require('crypto').randomUUID();
+    await execute("INSERT INTO app_sessions (user_id,session_jti,expires_at,user_agent,ip_hash) VALUES (?,?,DATE_ADD(CURRENT_TIMESTAMP(3), INTERVAL 10 MINUTE),?,?)", [user.id, jti, 'retry-audit', 'audit']);
+    const token = signJwt({ iss:'codecompass', appId:process.env.MANUS_PROJECT_ID, sub:String(user.id), userId:user.id, jti, iat:Math.floor(Date.now()/1000), exp:Math.floor(Date.now()/1000)+600 });
+    const headers = { 'Content-Type':'application/json', Origin:`http://127.0.0.1:${appPort}`, Cookie:cookieHeader('webdev_app_session', token, { maxAge:600, secure:false, sameSite:'Lax' }) };
+    const body = { action:'analysis', question:'Why does this fail?', code:'const x = undefined.value;', language:'JavaScript' };
+    const firstResponse = await fetch(`http://127.0.0.1:${appPort}/api/ai/mentor`, { method:'POST', headers, body:JSON.stringify(body) });
+    const first = await firstResponse.json();
+    assert.equal(firstResponse.status, 502);
+    assert.equal(first.code, 'AI_RESPONSE_INVALID');
+    assert.ok(first.session_id);
+    const secondResponse = await fetch(`http://127.0.0.1:${appPort}/api/ai/mentor`, { method:'POST', headers, body:JSON.stringify({ ...body, session_id:first.session_id }) });
+    const second = await secondResponse.json();
+    assert.equal(secondResponse.status, 502);
+    assert.equal(second.code, 'AI_RESPONSE_INVALID');
+    assert.equal(second.session_id, first.session_id);
+    const [sessions] = await query('SELECT COUNT(*) AS count FROM learning_sessions WHERE user_id=?', [user.id]);
+    const [messages] = await query("SELECT COUNT(*) AS count FROM session_messages WHERE user_id=? AND role='learner'", [user.id]);
+    const [runs] = await query("SELECT COUNT(*) AS count FROM ai_runs WHERE user_id=? AND status='failed'", [user.id]);
+    assert.equal(Number(sessions[0].count), 1);
+    assert.equal(Number(messages[0].count), 1);
+    assert.equal(Number(runs[0].count), 2);
+  } finally {
+    if (user) await execute('DELETE FROM users WHERE id=?', [user.id]);
+    child.kill('SIGTERM');
+    await new Promise(resolve => child.once('exit', resolve));
+    await new Promise(resolve => providerMock.close(resolve));
+  }
+});
+
 test('rate-limit identity ignores spoofed forwarded IPs unless the proxy peer is explicitly trusted', () => {
   const { clientIdentity, rateLimit, resetRateLimits } = require('../server/security');
   const oldTrust = process.env.TRUST_PROXY;

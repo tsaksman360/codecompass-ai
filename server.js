@@ -20,9 +20,9 @@ const PORT = Number(process.env.PORT || 3000);
 const ROOT = __dirname;
 const MIME = { '.html':'text/html; charset=utf-8', '.css':'text/css; charset=utf-8', '.js':'text/javascript; charset=utf-8', '.json':'application/json; charset=utf-8', '.png':'image/png', '.jpg':'image/jpeg', '.svg':'image/svg+xml', '.ttf':'font/ttf', '.txt':'text/plain; charset=utf-8' };
 
-function apiFailure(req, res, status, code, message, error, headers = {}) {
+function apiFailure(req, res, status, code, message, error, headers = {}, payload = {}) {
   if (error) logEvent('api_request_failed', { requestId:req.requestId, path:String(req.url || '').split('?')[0], status, code, error:safeError(error) });
-  return json(res, status, { error:message, code, request_id:req.requestId }, headers);
+  return json(res, status, { error:message, code, request_id:req.requestId, ...payload }, headers);
 }
 function publicStatus(error, fallback = 500) { return Number.isInteger(error?.statusCode) && error.statusCode >= 400 && error.statusCode < 500 ? error.statusCode : fallback; }
 function mentorFailure(error) {
@@ -107,8 +107,14 @@ async function handleMentor(req, res) {
     input.question = String(input.question || '').slice(0, 6000); input.code = String(input.code || '').slice(0, 30000); input.language = String(input.language || 'JavaScript').slice(0, 80); input.hint_level = Number.isFinite(Number(input.hint_level)) ? Math.min(5, Math.max(1, Number(input.hint_level))) : undefined;
     sessionId = await ensureMentorSession(user, input);
     const context = await learnerContext(user.id, sessionId);
-    await execute('INSERT INTO session_messages (session_id, user_id, role, message_type, content) VALUES (?, ?, ?, ?, ?)', [sessionId, user.id, 'learner', input.question ? 'question' : 'attempt', JSON.stringify({ question:input.question, code:input.code, language:input.language })]);
-    if (input.code) await execute('INSERT INTO code_snapshots (session_id, user_id, language, filename, source_code) VALUES (?, ?, ?, ?, ?)', [sessionId, user.id, input.language, input.filename ? String(input.filename).slice(0, 255) : null, input.code]);
+    const learnerContent = JSON.stringify({ question:input.question, code:input.code, language:input.language });
+    const [lastLearnerRows] = await query('SELECT content FROM session_messages WHERE session_id=? AND user_id=? AND role=\'learner\' ORDER BY id DESC LIMIT 1', [sessionId, user.id]);
+    const [lastRunRows] = await query('SELECT status FROM ai_runs WHERE session_id=? AND user_id=? ORDER BY id DESC LIMIT 1', [sessionId, user.id]);
+    const retryingFailedRequest = lastRunRows[0]?.status === 'failed' && lastLearnerRows[0]?.content === learnerContent;
+    if (!retryingFailedRequest) {
+      await execute('INSERT INTO session_messages (session_id, user_id, role, message_type, content) VALUES (?, ?, ?, ?, ?)', [sessionId, user.id, 'learner', input.question ? 'question' : 'attempt', learnerContent]);
+      if (input.code) await execute('INSERT INTO code_snapshots (session_id, user_id, language, filename, source_code) VALUES (?, ?, ?, ?, ?)', [sessionId, user.id, input.language, input.filename ? String(input.filename).slice(0, 255) : null, input.code]);
+    }
     const [runRows] = await execute('INSERT INTO ai_runs (user_id, session_id, provider, model, workflow_type, status) VALUES (?, ?, ?, ?, ?, \'started\')', [user.id, sessionId, providerInfo.provider, providerInfo.model, action]); aiRunId = runRows.insertId;
     const result = await runMentor(mentorMessages(input, context, action));
     result.data = applyMentorPolicy(result.data, action, input.hint_level);
@@ -127,7 +133,7 @@ async function handleMentor(req, res) {
     if (aiRunId) await execute('UPDATE ai_runs SET latency_ms=?, status=\'failed\', error_code=? WHERE id=?', [Date.now() - started, String(error.code || 'AI_FAILURE').slice(0, 120), aiRunId]).catch(() => {});
     logEvent('ai_request_failed', { requestId:req.requestId, userId:user?.id, provider:providerInfo.provider, model:providerInfo.model, endpoint:sanitizeEndpoint(getProvider()?.baseUrl), error:safeError(error) });
     const failure = mentorFailure(error);
-    return apiFailure(req, res, failure.status, failure.code, failure.message, error, failure.headers);
+    return apiFailure(req, res, failure.status, failure.code, failure.message, error, failure.headers, sessionId ? { session_id:sessionId } : {});
   }
 }
 async function handlePracticeEvaluation(req, res, user, attemptId) {
