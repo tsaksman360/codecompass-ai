@@ -25,6 +25,16 @@ function apiFailure(req, res, status, code, message, error, headers = {}) {
   return json(res, status, { error:message, code, request_id:req.requestId }, headers);
 }
 function publicStatus(error, fallback = 500) { return Number.isInteger(error?.statusCode) && error.statusCode >= 400 && error.statusCode < 500 ? error.statusCode : fallback; }
+function mentorFailure(error) {
+  const code = String(error?.code || '');
+  if (code === 'AI_PROVIDER_NOT_CONFIGURED') return { status:503, code, message:'The live mentor provider is not configured.', headers:{} };
+  if (code === 'AI_MODEL_NOT_CONFIGURED') return { status:503, code, message:'The live mentor model is not configured.', headers:{} };
+  if (code === 'AI_MODEL_CATALOG_FAILED' || code === 'AI_MODEL_UNAVAILABLE') return { status:503, code:'AI_PROVIDER_UNAVAILABLE', message:'The live mentor provider is temporarily unavailable.', headers:{} };
+  if (code === 'AI_PROVIDER_TIMEOUT') return { status:504, code, message:'The live mentor provider took too long to respond. Your request is still available for retry.', headers:{} };
+  if (code === 'AI_PROVIDER_REQUEST_FAILED') return { status:error?.status === 429 ? 429 : 502, code, message:'The live mentor provider could not complete the request. Your request is still available for retry.', headers:error?.status === 429 ? { 'Retry-After':String(error.retryAfter || 30) } : {} };
+  if (code === 'AI_EMPTY_RESPONSE' || code === 'AI_RESPONSE_INVALID') return { status:502, code, message:'The mentor returned an unusable response. Your request is still available for retry.', headers:{} };
+  return { status:502, code:'AI_WORKFLOW_FAILED', message:'The mentor workflow could not complete.', headers:{} };
+}
 
 async function profileFor(userId) {
   const [rows] = await query('SELECT user_id, experience_level, learning_goal, teaching_style, solution_reveal_preference, plain_language_preference, celebrate_attempt_preference, knowledge_capture_enabled, theme, current_focus, adaptive_summary, created_at, updated_at FROM learner_profiles WHERE user_id=? LIMIT 1', [userId]);
@@ -90,7 +100,7 @@ async function handleMentor(req, res) {
   let user;
   try { user = await requireUser(req); } catch (error) { return apiFailure(req, res, error.statusCode || 401, 'AUTH_REQUIRED', 'Sign-in is required for mentor workflows.', error); }
   const providerInfo = providerStatus();
-  if (!providerInfo.configured) return apiFailure(req, res, 503, 'AI_PROVIDER_NOT_CONFIGURED', 'The live mentor provider is not configured.');
+  if (!providerInfo.configured) return apiFailure(req, res, 503, providerInfo.error_code || 'AI_PROVIDER_NOT_CONFIGURED', providerInfo.error_code === 'AI_MODEL_NOT_CONFIGURED' ? 'The live mentor model is not configured.' : 'The live mentor provider is not configured.');
   let aiRunId = null; let sessionId = null; const started = Date.now();
   try {
     const input = await readJson(req, 1024 * 1024); const action = WORKFLOWS.has(input.action) ? input.action : 'analysis';
@@ -116,8 +126,8 @@ async function handleMentor(req, res) {
   } catch (error) {
     if (aiRunId) await execute('UPDATE ai_runs SET latency_ms=?, status=\'failed\', error_code=? WHERE id=?', [Date.now() - started, String(error.code || 'AI_FAILURE').slice(0, 120), aiRunId]).catch(() => {});
     logEvent('ai_request_failed', { requestId:req.requestId, userId:user?.id, provider:providerInfo.provider, model:providerInfo.model, endpoint:sanitizeEndpoint(getProvider()?.baseUrl), error:safeError(error) });
-    const statusCode = error.code === 'AI_PROVIDER_NOT_CONFIGURED' || error.code === 'AI_MODEL_NOT_CONFIGURED' ? 503 : error.status === 429 ? 429 : 502;
-    return apiFailure(req, res, statusCode, error.code === 'AI_MODEL_NOT_CONFIGURED' ? 'AI_MODEL_NOT_CONFIGURED' : 'AI_WORKFLOW_FAILED', 'The mentor workflow could not complete.', error, error.status === 429 ? { 'Retry-After':'30' } : {});
+    const failure = mentorFailure(error);
+    return apiFailure(req, res, failure.status, failure.code, failure.message, error, failure.headers);
   }
 }
 async function handlePracticeEvaluation(req, res, user, attemptId) {

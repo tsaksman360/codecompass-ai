@@ -24,15 +24,19 @@ const mentorSchema = {
 function normalizeMentorOutput(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
   const output = { ...value };
-  output.hints = Array.isArray(output.hints) ? output.hints.filter(item => item && Number.isInteger(item.level) && item.level >= 1 && item.level <= 5 && typeof item.text === 'string' && item.text.trim() && typeof item.rationale === 'string' && item.rationale.trim()).sort((a, b) => a.level - b.level) : [];
+  output.hints = Array.isArray(output.hints) ? output.hints.map((item, index) => {
+    if (typeof item === 'string' && item.trim()) return { level:index + 1, text:item.trim(), rationale:'Use this step to inspect or predict before changing the code.' };
+    return item;
+  }).filter(item => item && Number.isInteger(item.level) && item.level >= 1 && item.level <= 5 && typeof item.text === 'string' && item.text.trim() && typeof item.rationale === 'string' && item.rationale.trim()).sort((a, b) => a.level - b.level).slice(0, 5) : [];
   output.review_points = Array.isArray(output.review_points) ? output.review_points.filter(item => typeof item === 'string') : [];
   output.solution = typeof output.solution === 'string' ? output.solution : null;
   output.exercise = output.exercise && typeof output.exercise === 'object' && typeof output.exercise.title === 'string' && typeof output.exercise.prompt === 'string' && typeof output.exercise.starter_code === 'string' && Array.isArray(output.exercise.success_criteria) ? { ...output.exercise, success_criteria:output.exercise.success_criteria.filter(item => typeof item === 'string' && item.trim()).slice(0, 8) } : null;
-  output.evaluation = output.evaluation && typeof output.evaluation === 'object' ? output.evaluation : null;
+  if (output.kind !== 'exercise') output.exercise = null;
+  output.evaluation = output.kind === 'review' && output.evaluation && typeof output.evaluation === 'object' ? output.evaluation : null;
   output.confidence = typeof output.confidence === 'number' ? Math.max(0, Math.min(1, output.confidence)) : 0.5;
   output.should_reveal_solution = typeof output.should_reveal_solution === 'boolean' ? output.should_reveal_solution : false;
   output.learned_signals = Array.isArray(output.learned_signals) ? output.learned_signals.filter(item => item && typeof item.skill_key === 'string' && item.skill_key.trim() && ['language','topic','technology'].includes(item.skill_type) && typeof item.evidence === 'string' && item.evidence.trim() && ['strengthen','weaken','unknown'].includes(item.direction) && Number.isFinite(item.confidence)).map(item => ({ ...item, skill_key:item.skill_key.slice(0, 120), evidence:item.evidence.slice(0, 1000), confidence:Math.max(0, Math.min(1, item.confidence)) })) : [];
-  output.learner_model_update = typeof output.learner_model_update === 'string' ? output.learner_model_update : '';
+  output.learner_model_update = typeof output.learner_model_update === 'string' ? output.learner_model_update : typeof output.learner_model_update?.notes === 'string' ? output.learner_model_update.notes : '';
   return output;
 }
 

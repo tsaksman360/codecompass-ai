@@ -62,6 +62,10 @@ class LlmProvider {
     this.discoveryEnabled = Boolean(discoveryEnabled);
   }
   configured() { return Boolean(this.baseUrl && this.apiKey && (this.model || this.discoveryEnabled)); }
+  configurationError() {
+    if (this.baseUrl && this.apiKey && !this.model && !this.discoveryEnabled) return 'AI_MODEL_NOT_CONFIGURED';
+    return 'AI_PROVIDER_NOT_CONFIGURED';
+  }
   async resolveModel() {
     if (this.model) return { model:this.model, source:'explicit' };
     if (!this.discoveryEnabled) {
@@ -135,12 +139,12 @@ function getProvider() {
 }
 function providerStatus() {
   const provider = getProvider();
-  if (!provider) return { configured:false, provider:null, model:null, model_source:null, discovery_enabled:discoveryEnabledFromEnv(), message:'No AI provider is configured yet. Add server-side credentials to enable live mentor workflows.' };
-  return { configured:provider.configured(), provider:provider.kind, model:provider.model || (provider.discoveryEnabled ? 'catalog-selected' : null), model_source:provider.model ? 'explicit' : (provider.discoveryEnabled ? 'discovered' : null), discovery_enabled:provider.discoveryEnabled, message:provider.configured() ? 'Live mentor workflows are configured on the server.' : 'An explicit AI model is required because model discovery is disabled.' };
+  if (!provider) return { configured:false, provider:null, model:null, model_source:null, discovery_enabled:discoveryEnabledFromEnv(), error_code:'AI_PROVIDER_NOT_CONFIGURED', message:'No AI provider is configured yet. Add server-side credentials to enable live mentor workflows.' };
+  return { configured:provider.configured(), provider:provider.kind, model:provider.model || (provider.discoveryEnabled ? 'catalog-selected' : null), model_source:provider.model ? 'explicit' : (provider.discoveryEnabled ? 'discovered' : null), discovery_enabled:provider.discoveryEnabled, error_code:provider.configured() ? null : provider.configurationError(), message:provider.configured() ? 'Live mentor workflows are configured on the server.' : 'An explicit AI model is required because model discovery is disabled.' };
 }
 async function runMentor(messages) {
   const provider=getProvider();
-  if (!provider || !provider.configured()) { const error=Object.assign(new Error('No AI provider is configured.'), { code:'AI_PROVIDER_NOT_CONFIGURED' }); throw error; }
+  if (!provider || !provider.configured()) { const error=Object.assign(new Error('The AI provider configuration is incomplete.'), { code:provider?.configurationError?.() || 'AI_PROVIDER_NOT_CONFIGURED' }); throw error; }
   return provider.completeJson(messages);
 }
 function clearProviderCaches() { catalogCache.clear(); providerInstance = undefined; providerSignature = ''; }

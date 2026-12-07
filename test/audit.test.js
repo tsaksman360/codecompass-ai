@@ -80,6 +80,35 @@ test('provider model selection and cache keys isolate configurations', () => {
   provider.clearProviderCaches();
 });
 
+test('provider configuration and timeout failures retain stable internal codes', async () => {
+  const provider = require('../server/ai/provider');
+  const saved = {};
+  for (const key of ['AI_PROVIDER', 'AI_BASE_URL', 'AI_API_KEY', 'AI_MODEL', 'MANUS_LLM_MODEL', 'AI_MODEL_DISCOVERY']) saved[key] = process.env[key];
+  const originalFetch = global.fetch;
+  try {
+    process.env.AI_PROVIDER = 'openai-compatible';
+    process.env.AI_BASE_URL = 'https://provider-a.example/v1';
+    process.env.AI_API_KEY = 'test-key';
+    delete process.env.AI_MODEL;
+    delete process.env.MANUS_LLM_MODEL;
+    process.env.AI_MODEL_DISCOVERY = 'false';
+    provider.clearProviderCaches();
+    await assert.rejects(() => provider.runMentor([]), error => error.code === 'AI_MODEL_NOT_CONFIGURED');
+
+    process.env.AI_MODEL = 'model-a';
+    provider.clearProviderCaches();
+    global.fetch = async () => { throw Object.assign(new Error('aborted'), { name:'AbortError' }); };
+    await assert.rejects(() => provider.runMentor([]), error => error.code === 'AI_PROVIDER_TIMEOUT');
+
+    global.fetch = async () => ({ ok:false, status:503, headers:{ get:() => null }, json:async () => ({ error:{ message:'upstream unavailable' } }) });
+    await assert.rejects(() => provider.runMentor([]), error => error.code === 'AI_PROVIDER_REQUEST_FAILED' && error.status === 503);
+  } finally {
+    global.fetch = originalFetch;
+    for (const [key, value] of Object.entries(saved)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
+    provider.clearProviderCaches();
+  }
+});
+
 test('structured error records do not retain raw provider messages', () => {
   const { safeError } = require('../server/logger');
   const result = safeError(Object.assign(new Error('provider echoed prompt=TOP_SECRET and source_code=const token="SECRET"'), { code: 'AI_PROVIDER_REQUEST_FAILED', status: 500 }));
@@ -380,4 +409,24 @@ test('notebook API contracts enforce source ownership and manual saving without 
   assert.match(source,/saveMentorMessage/);
   assert.doesNotMatch(source,/saveMentorMessage[\s\S]{0,1200}runMentor/);
   assert.match(fs.readFileSync(path.join(projectRoot,'server.js'),'utf8'),/mentor_message_id/);
+});
+
+
+test('mentor normalization tolerates provider contract drift without weakening workflow validation', () => {
+  const { normalizeMentorOutput, validateMentorOutput } = require('../server/ai/schemas');
+  const drifted = {
+    kind:'analysis', headline:'h', summary:'s', diagnosis:'d', next_step:'n',
+    hints:['inspect the input', 'predict the output'], explanation:'e', review_points:['r'],
+    solution:'unexpected solution', exercise:{ task:'legacy shape', steps:[], success_criteria:['one'] },
+    evaluation:{ correctness_score:100 }, confidence:0.7, should_reveal_solution:false,
+    learned_signals:{ needs_conceptual_explanation:true },
+    learner_model_update:{ notes:'Keep practicing predictions.' }
+  };
+  const normalized = normalizeMentorOutput(drifted);
+  assert.deepEqual(normalized.hints[0], { level:1, text:'inspect the input', rationale:'Use this step to inspect or predict before changing the code.' });
+  assert.equal(normalized.exercise, null);
+  assert.equal(normalized.evaluation, null);
+  assert.deepEqual(normalized.learned_signals, []);
+  assert.equal(normalized.learner_model_update, 'Keep practicing predictions.');
+  assert.deepEqual(validateMentorOutput(normalized), []);
 });
